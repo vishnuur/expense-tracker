@@ -1,7 +1,7 @@
-import { loadGroups, saveGroups } from "@/hooks/storage/groupStorage";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { doc, onSnapshot, updateDoc } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
   ActionSheetIOS,
@@ -18,6 +18,7 @@ import {
 import { FAB, Provider } from "react-native-paper";
 import uuid from "react-native-uuid";
 import { categories } from "../../../../constants/categories"; // adjust path
+import { auth, db } from "../../../../firebaseConfig";
 import GroupMembersAccordion from "../../../GroupMembersAccordian";
 
 export default function GroupHistory() {
@@ -44,10 +45,6 @@ export default function GroupHistory() {
   const [addExpenseModalVisible, setAddExpenseModalVisible] = useState(false);
 
   useEffect(() => {
-    loadGroup();
-  }, []);
-
-  useEffect(() => {
     if (group) {
       navigation.setOptions({ title: group.title });
       if (group.members.length > 0) setPaidBy(group.members[0].name);
@@ -66,34 +63,19 @@ export default function GroupHistory() {
     )
     .sort((a, b) => new Date(b.date) - new Date(a.date)); // latest first
 
-  const loadGroup = async () => {
-    try {
-      const groups = await loadGroups();
-      const selectedGroup = groups.find((g: any) => g.id === groupId);
-      setGroup(selectedGroup ?? null);
-    } catch (error) {
-      console.log("Error loading group", error);
-    }
-  };
+  useEffect(() => {
+    if (!groupId) return;
 
-  const saveGroup = async (updatedGroup) => {
-    try {
-      const groups = await loadGroups();
+    const unsub = onSnapshot(doc(db, "groups", groupId), (snap) => {
+      if (snap.exists()) {
+        setGroup({ id: snap.id, ...snap.data() });
+      }
+    });
 
-      const index = groups.findIndex((g) => g.id === updatedGroup.id);
-      if (index === -1) return;
+    return () => unsub();
+  }, [groupId]);
 
-      const updatedGroups = [...groups];
-      updatedGroups[index] = updatedGroup;
-
-      await saveGroups(updatedGroups);
-      setGroup(updatedGroup);
-    } catch (error) {
-      console.log("Error saving group", error);
-    }
-  };
-
-  const addExpense = () => {
+  const addExpense = async () => {
     if (!expenseName.trim() || !expenseAmount || isNaN(expenseAmount)) {
       Alert.alert("Invalid input", "Please enter a valid name and amount.");
       return;
@@ -136,8 +118,9 @@ export default function GroupHistory() {
       };
     }
 
-    saveGroup(updatedGroup);
-
+    await updateDoc(doc(db, "groups", group.id), {
+      expenses: updatedGroup.expenses,
+    });
     // reset modal
     setExpenseName("");
     setExpenseAmount("");
@@ -152,7 +135,7 @@ export default function GroupHistory() {
     setModalVisible(false);
   };
 
-  const addSettlement = () => {
+  const addSettlement = async () => {
     if (!fromMember || !toMember || !settleAmount || isNaN(settleAmount)) {
       alert("Please select members and enter a valid amount");
       return;
@@ -175,8 +158,9 @@ export default function GroupHistory() {
       settlements: [...(group.settlements || []), newSettlement],
     };
 
-    saveGroup(updatedGroup);
-
+    await updateDoc(doc(db, "groups", group.id), {
+      settlements: updatedGroup.settlements,
+    });
     // reset modal
     setFromMember("");
     setToMember("");
@@ -189,6 +173,10 @@ export default function GroupHistory() {
     const updated = { ...splitPercentages, [memberName]: Number(value) };
     setSplitPercentages(updated);
   };
+
+  const currentUserName = group?.members?.find(
+    (m) => m.uid === auth.currentUser?.uid
+  )?.name;
 
   // calculate balances
   const calculateBalances = () => {
@@ -222,50 +210,53 @@ export default function GroupHistory() {
     return balances;
   };
 
-  const deleteExpense = (expenseId) => {
+  const deleteExpense = async (expenseId) => {
     const updatedExpenses = group.expenses.filter((e) => e.id !== expenseId);
 
-    const updatedGroup = {
-      ...group,
+    await updateDoc(doc(db, "groups", group.id), {
       expenses: updatedExpenses,
-    };
-
-    saveGroup(updatedGroup); // This will trigger re-render and recalc balances
+    });
   };
 
   const selectedCategoryObj = categories.find((c) => c.id === expenseCategory);
 
   const getSimplifiedBalances = () => {
     const balances = calculateBalances();
-    const creditors = [];
-    const debtors = [];
+    if (!currentUserName) return [];
+
+    const results = [];
 
     Object.entries(balances).forEach(([member, amt]) => {
-      if (amt > 0) creditors.push({ member, amt });
-      else if (amt < 0) debtors.push({ member, amt: -amt });
-    });
+      if (member === currentUserName || amt === 0) return;
 
-    const result = [];
-
-    debtors.forEach((debtor) => {
-      let remaining = debtor.amt;
-
-      for (let i = 0; i < creditors.length; i++) {
-        const creditor = creditors[i];
-        if (creditor.amt === 0) continue;
-
-        const pay = Math.min(remaining, creditor.amt);
-        result.push(
-          `${debtor.member} owes ${creditor.member} ₹${pay.toFixed(2)}`
-        );
-        creditor.amt -= pay;
-        remaining -= pay;
-
-        if (remaining <= 0) break;
+      if (amt < 0 && member === currentUserName) {
+        // YOU OWE
+        results.push({
+          text: `You owe ₹${Math.abs(amt).toFixed(2)}`,
+          type: "owe",
+        });
+      } else if (amt > 0 && member === currentUserName) {
+        // YOU LENT
+        results.push({
+          text: `You lent ₹${amt.toFixed(2)}`,
+          type: "lent",
+        });
+      } else if (amt > 0 && member !== currentUserName) {
+        // THEY OWE YOU
+        results.push({
+          text: `${member} owes you ₹${amt.toFixed(2)}`,
+          type: "lent",
+        });
+      } else if (amt < 0 && member !== currentUserName) {
+        // YOU OWE THEM
+        results.push({
+          text: `You owe ${member} ₹${Math.abs(amt).toFixed(2)}`,
+          type: "owe",
+        });
       }
     });
 
-    return result; // array of simplified strings
+    return results;
   };
 
   if (!group) return <Text>Loading...</Text>;
@@ -296,8 +287,15 @@ export default function GroupHistory() {
             <Text style={{ color: "#666" }}>All settled up</Text>
           ) : (
             getSimplifiedBalances().map((b, idx) => (
-              <Text key={idx} style={{ color: "#444", marginBottom: 4 }}>
-                {b}
+              <Text
+                key={idx}
+                style={{
+                  color: b.type === "owe" ? "#e53935" : "#2e7d32",
+                  marginBottom: 4,
+                  fontWeight: "600",
+                }}
+              >
+                {b.text}
               </Text>
             ))
           )}
@@ -366,18 +364,31 @@ export default function GroupHistory() {
             data={filteredExpenses}
             keyExtractor={(item) => item.id}
             renderItem={({ item }) => {
-              const owesText = Object.entries(item.split)
+              const owesData = Object.entries(item.split)
                 .map(([member, percent]) => {
-                  if (member !== item.paidBy && percent > 0) {
-                    const owedAmount = (item.amount * percent) / 100;
-                    return `${member} owes ${item.paidBy} ₹${owedAmount.toFixed(
-                      2
-                    )}`;
+                  if (member === item.paidBy || percent <= 0) return null;
+
+                  const owedAmount = (item.amount * percent) / 100;
+
+                  // YOU PAID
+                  if (item.paidBy === currentUserName) {
+                    return {
+                      text: `${member} owes you ₹${owedAmount.toFixed(2)}`,
+                      type: "lent",
+                    };
                   }
+
+                  // YOU OWE
+                  if (member === currentUserName) {
+                    return {
+                      text: `You owe ${item.paidBy} ₹${owedAmount.toFixed(2)}`,
+                      type: "owe",
+                    };
+                  }
+
                   return null;
                 })
-                .filter(Boolean)
-                .join(", ");
+                .filter(Boolean);
 
               const showActions = () => {
                 if (Platform.OS === "ios") {
@@ -452,13 +463,19 @@ export default function GroupHistory() {
                     >
                       {item.name}
                     </Text>
-                    {owesText ? (
+                    {owesData.map((o, i) => (
                       <Text
-                        style={{ color: "#555", fontSize: 13, marginTop: 2 }}
+                        key={i}
+                        style={{
+                          fontSize: 13,
+                          marginTop: 2,
+                          color: o.type === "owe" ? "#e53935" : "#2e7d32",
+                          fontWeight: "600",
+                        }}
                       >
-                        {owesText}
+                        {o.text}
                       </Text>
-                    ) : null}
+                    ))}
                   </View>
 
                   {/* Right: Amount + Date */}

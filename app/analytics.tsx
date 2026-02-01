@@ -32,12 +32,14 @@ export default function Analytics() {
 
       const groups = await loadGroups();
       const selectedGroup = groups.find((g: any) => g.id === groupId);
-
+      console.log(groups, "groups", groupId);
       setExpenses(selectedGroup?.expenses || []);
     };
 
     loadData();
   }, [groupId]);
+
+  console.log(expenses, "expenseses");
 
   // available months in data
   const availableMonths = useMemo(() => {

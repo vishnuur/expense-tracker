@@ -1,6 +1,6 @@
 import { onAuthStateChanged, User } from "firebase/auth";
 import { useEffect, useState } from "react";
-import { auth } from "../../../../firebaseConfig";
+import { auth } from "../firebaseConfig";
 
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null);
@@ -8,6 +8,7 @@ export function useAuth() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
+      console.log(u, "authstate changes");
       setUser(u);
       setLoading(false);
     });

@@ -1,9 +1,8 @@
 import { useState } from "react";
 import { Text, TouchableOpacity, View } from "react-native";
-import { db } from "../firebaseConfig";
 
-console.log(db, "dbcehck");
 export default function GroupMembersAccordion({ members }) {
+  console.log(members, "dbcehck");
   const [expanded, setExpanded] = useState(false);
 
   return (

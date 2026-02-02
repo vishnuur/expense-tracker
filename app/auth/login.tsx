@@ -1,6 +1,9 @@
+import useGoogleAuth from "@/hooks/useGoogleAuth";
+import { ensureUserProfile } from "@/utils/createUserProfile";
+import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { signInWithEmailAndPassword } from "firebase/auth";
-import { useState } from "react";
+import { onAuthStateChanged, signInWithEmailAndPassword } from "firebase/auth";
+import { useEffect, useState } from "react";
 import {
   Text,
   TextInput,
@@ -11,6 +14,7 @@ import {
 import { auth } from "../../firebaseConfig";
 
 export default function Login() {
+  const { promptAsync } = useGoogleAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -18,25 +22,26 @@ export default function Login() {
   const scheme = useColorScheme();
 
   const isDark = scheme === "dark";
-
   const bgColor = isDark ? "#000" : "#fff";
   const textColor = isDark ? "#fff" : "#000";
   const inputBg = isDark ? "#111" : "#fff";
   const borderColor = isDark ? "#333" : "#ccc";
   const placeholderColor = isDark ? "#888" : "#999";
 
-  fetch("https://www.google.com")
-    .then(() => console.log("INTERNET OK"))
-    .catch(() => console.log("NO INTERNET"));
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        await ensureUserProfile(user);
+        router.replace("/(tabs)");
+      }
+    });
+    return unsub;
+  }, []);
 
   const login = async () => {
-    console.log("clicked");
     try {
       await signInWithEmailAndPassword(auth, email, password);
-      router.replace("/(tabs)");
-      console.log("logged in");
     } catch (e: any) {
-      console.log(e, "login error");
       setError(e.message);
     }
   };
@@ -105,6 +110,27 @@ export default function Login() {
         }}
       >
         <Text style={{ color: "#fff", fontWeight: "600" }}>Login</Text>
+      </TouchableOpacity>
+
+      {/* GOOGLE BUTTON */}
+      <TouchableOpacity
+        onPress={() => promptAsync()}
+        style={{
+          marginTop: 16,
+          borderWidth: 1,
+          borderColor: "#ddd",
+          padding: 14,
+          borderRadius: 8,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: "#fff",
+        }}
+      >
+        <Ionicons name="logo-google" size={18} color="#DB4437" />
+        <Text style={{ marginLeft: 10, fontWeight: "600" }}>
+          Continue with Google
+        </Text>
       </TouchableOpacity>
 
       <TouchableOpacity onPress={() => router.push("/auth/signup")}>

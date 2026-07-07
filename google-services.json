@@ -14,6 +14,22 @@
       },
       "oauth_client": [
         {
+          "client_id": "868487904052-0qqr78vr207o2kiakf046eupuf5stqrg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vishnu.expensetracker",
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
+          }
+        },
+        {
+          "client_id": "868487904052-q8pemb135cmertfcq6el5sah38o5u58o.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vishnu.expensetracker",
+            "certificate_hash": "2d97425935ed4aa7c232d52211e8219fe9d15a27"
+          }
+        },
+        {
           "client_id": "868487904052-o8c3nh1jjke0p3o5in7h2dulfob8ch5a.apps.googleusercontent.com",
           "client_type": 3
         }

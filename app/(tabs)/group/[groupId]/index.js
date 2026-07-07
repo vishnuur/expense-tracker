@@ -4,8 +4,17 @@ import { searchUsers } from "@/hooks/useUserSearch";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
-import { deleteDoc, doc, onSnapshot, updateDoc } from "firebase/firestore";
-import { useEffect, useState } from "react";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import { useEffect, useRef, useState } from "react";
 import {
   ActionSheetIOS,
   Alert,
@@ -25,7 +34,8 @@ import { auth, db } from "../../../../firebaseConfig";
 import GroupMembers from "../../../GroupMembersAccordian";
 
 export default function GroupHistory() {
-  const { groupId } = useLocalSearchParams();
+  const params = useLocalSearchParams();
+  const { groupId } = params;
   const router = useRouter();
 
   const navigation = useNavigation();
@@ -46,6 +56,13 @@ export default function GroupHistory() {
   const [settleAmount, setSettleAmount] = useState("");
   const [fabOpen, setFabOpen] = useState(false);
   const [addExpenseModalVisible, setAddExpenseModalVisible] = useState(false);
+
+  // All of the user's groups (not just this one) so the Add Expense modal's
+  // Group dropdown can target a different group than the one you're viewing
+  // — needed for expenses opened via the SMS-detected notification flow.
+  const [allGroups, setAllGroups] = useState([]);
+  const [selectedExpenseGroupId, setSelectedExpenseGroupId] = useState(null);
+  const hasPrefilledFromNotification = useRef(false);
 
   // Add member modal state
   const [addMemberModalVisible, setAddMemberModalVisible] = useState(false);
@@ -93,6 +110,47 @@ export default function GroupHistory() {
       setSplitPercentages(defaultSplit);
     }
   }, [group]);
+
+  // Default the Add Expense modal's Group dropdown to the group this screen
+  // is showing. Only runs once per load — doesn't fight the user's own
+  // dropdown selection afterwards.
+  useEffect(() => {
+    if (group && !selectedExpenseGroupId) {
+      setSelectedExpenseGroupId(group.id);
+    }
+  }, [group, selectedExpenseGroupId]);
+
+  // If the user switches the Group dropdown to a group other than the one
+  // already loaded above, re-derive Paid By / split defaults from that
+  // group's members instead (the effect above already covers the "current
+  // group" case, so skip re-doing it here).
+  useEffect(() => {
+    if (!selectedExpenseGroupId || selectedExpenseGroupId === group?.id) return;
+
+    const targetGroup = allGroups.find((g) => g.id === selectedExpenseGroupId);
+    if (!targetGroup?.members?.length) return;
+
+    setPaidBy(targetGroup.members[0].name);
+    const defaultSplit = {};
+    targetGroup.members.forEach(
+      (m) => (defaultSplit[m.name] = 100 / targetGroup.members.length)
+    );
+    setSplitPercentages(defaultSplit);
+  }, [selectedExpenseGroupId, allGroups, group?.id]);
+
+  // Auto-open + prefill the Add Expense modal when arriving here from the
+  // SMS-detected-expense notification (see sms/ExpenseNavigation.ts for the
+  // route shape). Guarded to run only once so it doesn't reopen on every
+  // re-render or when navigating back to this screen later.
+  useEffect(() => {
+    if (hasPrefilledFromNotification.current) return;
+    if (!group || params.openAddExpense !== "1") return;
+
+    hasPrefilledFromNotification.current = true;
+    if (params.prefillTitle) setExpenseName(String(params.prefillTitle));
+    if (params.prefillAmount) setExpenseAmount(String(params.prefillAmount));
+    setModalVisible(true);
+  }, [group, params.openAddExpense, params.prefillTitle, params.prefillAmount]);
 
   // Member search for "Add Member"
   useEffect(() => {
@@ -148,6 +206,24 @@ export default function GroupHistory() {
     ...filteredSettlements.map((s) => ({ ...s, activityType: "settlement" })),
   ].sort((a, b) => new Date(b.date) - new Date(a.date));
 
+  // All of the current user's groups, for the Add Expense modal's Group
+  // dropdown (defaults to the group open in this screen — see below).
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+
+    const q = query(
+      collection(db, "groups"),
+      where("memberIds", "array-contains", uid)
+    );
+
+    const unsub = onSnapshot(q, (snap) => {
+      setAllGroups(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+
+    return () => unsub();
+  }, []);
+
   useEffect(() => {
     if (!groupId) return;
 
@@ -176,6 +252,22 @@ export default function GroupHistory() {
       return;
     }
 
+    // Editing always targets the current group (no group-switching mid-edit,
+    // the dropdown is hidden in that case); new expenses go to whichever
+    // group is selected in the dropdown.
+    const targetGroupId = editingExpenseId
+      ? group.id
+      : selectedExpenseGroupId || group.id;
+    const isCurrentGroup = targetGroupId === group.id;
+
+    // We already have live data for the current group; for any other group
+    // picked from the dropdown, read its latest expenses once so we don't
+    // clobber concurrent edits made elsewhere.
+    const targetExpenses = isCurrentGroup
+      ? group.expenses
+      : (await getDoc(doc(db, "groups", targetGroupId))).data()?.expenses ||
+        [];
+
     const newExpense = {
       id: editingExpenseId ? editingExpenseId : uuid.v4(),
       name: expenseName,
@@ -186,25 +278,12 @@ export default function GroupHistory() {
       date: new Date().toISOString(),
     };
 
-    let updatedGroup;
-    if (editingExpenseId) {
-      // update existing expense
-      updatedGroup = {
-        ...group,
-        expenses: group.expenses.map((e) =>
-          e.id === editingExpenseId ? newExpense : e
-        ),
-      };
-    } else {
-      // add new expense
-      updatedGroup = {
-        ...group,
-        expenses: [...group.expenses, newExpense],
-      };
-    }
+    const updatedExpenses = editingExpenseId
+      ? targetExpenses.map((e) => (e.id === editingExpenseId ? newExpense : e))
+      : [...targetExpenses, newExpense];
 
-    await updateDoc(doc(db, "groups", group.id), {
-      expenses: updatedGroup.expenses,
+    await updateDoc(doc(db, "groups", targetGroupId), {
+      expenses: updatedExpenses,
     });
     // reset modal
     setExpenseName("");
@@ -217,6 +296,7 @@ export default function GroupHistory() {
     );
     setSplitPercentages(defaultSplit);
     setEditingExpenseId(null);
+    setSelectedExpenseGroupId(group.id);
     setModalVisible(false);
   };
 
@@ -773,6 +853,37 @@ export default function GroupHistory() {
                   Add Expense
                 </Text>
 
+                {/* Group — only shown for new expenses; editing always
+                    stays within the current group */}
+                {!editingExpenseId && (
+                  <>
+                    <Text
+                      style={{ fontWeight: "600", color: "#333" }}
+                    >
+                      Group
+                    </Text>
+                    <View
+                      style={{
+                        borderWidth: 1,
+                        borderColor: "#ccc",
+                        borderRadius: 12,
+                        marginTop: 8,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <Picker
+                        selectedValue={selectedExpenseGroupId}
+                        onValueChange={(v) => setSelectedExpenseGroupId(v)}
+                        style={{ color: "#222" }}
+                      >
+                        {allGroups.map((g) => (
+                          <Picker.Item key={g.id} label={g.title} value={g.id} />
+                        ))}
+                      </Picker>
+                    </View>
+                  </>
+                )}
+
                 {/* Expense Name */}
                 <TextInput
                   style={{
@@ -933,7 +1044,10 @@ export default function GroupHistory() {
                       backgroundColor: "#ccc",
                       alignItems: "center",
                     }}
-                    onPress={() => setModalVisible(false)}
+                    onPress={() => {
+                      setModalVisible(false);
+                      setSelectedExpenseGroupId(group.id);
+                    }}
                   >
                     <Text style={{ fontWeight: "600", color: "#333" }}>
                       Cancel

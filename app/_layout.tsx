@@ -1,5 +1,10 @@
 import { useColorScheme } from "@/hooks/use-color-scheme";
 import { useAuth } from "@/hooks/useAuth";
+import { useSmsExpenseDetector } from "@/hooks/useSmsExpenseDetector";
+import {
+  buildAddExpenseRoute,
+  getFirstAvailableGroupId,
+} from "@/sms/ExpenseNavigation";
 import {
   DarkTheme,
   DefaultTheme,
@@ -8,7 +13,7 @@ import {
 import { Stack, useRouter, useSegments } from "expo-router";
 import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 export default function RootLayout() {
@@ -17,16 +22,59 @@ export default function RootLayout() {
   const router = useRouter();
   const segments = useSegments();
 
+  useSmsExpenseDetector(!!user);
+
+  // A notification tap that cold-starts the app can arrive before Firebase
+  // Auth has finished restoring the persisted session — at that point
+  // `auth.currentUser` isn't populated yet, so resolving "first available
+  // group" would silently fail. Stash the response and process it once
+  // auth has actually settled (see the effect below).
+  const [pendingResponse, setPendingResponse] =
+    useState<Notifications.NotificationResponse | null>(null);
+
   useEffect(() => {
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data;
+    // Covers the case where the notification tap cold-starts the app —
+    // the event listener below only fires for taps while already running.
+    Notifications.getLastNotificationResponseAsync().then((response) => {
+      if (response) setPendingResponse(response);
+    });
+
+    const sub = Notifications.addNotificationResponseReceivedListener(
+      (response) => setPendingResponse(response)
+    );
+
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!pendingResponse || loading || !user) return;
+
+    const response = pendingResponse;
+    setPendingResponse(null);
+
+    const handleResponse = async () => {
+      const data = response.notification.request.content.data as any;
+
+      if (data?.type === "sms-expense") {
+        const groupId = await getFirstAvailableGroupId();
+        if (groupId) {
+          router.push(
+            buildAddExpenseRoute(groupId, {
+              title: data.title,
+              amount: data.amount,
+            }) as any
+          );
+        }
+        return;
+      }
+
       if (data?.groupId) {
         router.push(`/group/${data.groupId}`);
       }
-    });
+    };
 
-    return () => sub.remove();
-  }, [router]);
+    handleResponse();
+  }, [pendingResponse, loading, user, router]);
 
   useEffect(() => {
     if (loading) return;

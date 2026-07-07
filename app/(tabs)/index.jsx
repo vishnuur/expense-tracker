@@ -2,7 +2,7 @@ import CreateGroupModal from "@/components/groups/CreateGroupModal";
 import GroupList from "@/components/groups/GroupList";
 import { searchUsers } from "@/hooks/useUserSearch";
 import { Ionicons } from "@expo/vector-icons";
-import { useNavigation, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { signOut } from "firebase/auth";
 import {
   collection,
@@ -16,15 +16,23 @@ import {
   where,
 } from "firebase/firestore";
 import { useEffect, useState } from "react";
-import { Alert, TouchableOpacity, View } from "react-native";
+import { Alert, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { categories } from "../../constants/categories";
 import { auth, db } from "../../firebaseConfig";
 import styles from "./homeStyle";
 
+const getGreeting = () => {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
+};
+
 export default function HomeScreen() {
   const router = useRouter();
-  const navigation = useNavigation();
 
   const [groups, setGroups] = useState([]);
+  const [myName, setMyName] = useState("");
   const [modalVisible, setModalVisible] = useState(false);
   const [newGroupTitle, setNewGroupTitle] = useState("");
   const [selectedUsers, setSelectedUsers] = useState([]);
@@ -49,6 +57,22 @@ export default function HomeScreen() {
     return () => unsub();
   }, []);
 
+  /* ---------------- LOAD CURRENT USER'S NAME ---------------- */
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+
+    getDoc(doc(db, "userDirectory", uid)).then((snap) => {
+      const profile = snap.data();
+      setMyName(
+        profile?.name ||
+          auth.currentUser?.displayName ||
+          auth.currentUser?.email?.split("@")[0] ||
+          ""
+      );
+    });
+  }, []);
+
   /* ---------------- USER SEARCH ---------------- */
   useEffect(() => {
     const q = searchText.trim().toLowerCase();
@@ -66,18 +90,6 @@ export default function HomeScreen() {
       active = false;
     };
   }, [searchText]);
-
-  /* ---------------- NAV HEADER ---------------- */
-  useEffect(() => {
-    navigation.setOptions({
-      title: "Expense Tracker",
-      headerRight: () => (
-        <TouchableOpacity onPress={handleLogout} style={{ marginRight: 12 }}>
-          <Ionicons name="log-out-outline" size={22} color="#ff4d4f" />
-        </TouchableOpacity>
-      ),
-    });
-  }, [navigation]);
 
   const handleLogout = async () => {
     await signOut(auth);
@@ -148,13 +160,135 @@ export default function HomeScreen() {
     setSearchText("");
   };
 
+  const sortedGroups = [...groups].sort(
+    (a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)
+  );
+  const topGroup = sortedGroups[0];
+  const topGroupCurrentUserName = topGroup?.members?.find(
+    (m) => m.uid === auth.currentUser?.uid
+  )?.name;
+
+  const topGroupExpenses = (topGroup?.expenses || [])
+    .slice()
+    .sort((a, b) => new Date(b.date) - new Date(a.date))
+    .slice(0, 5);
+
+  const getExpenseOweLine = (expense) => {
+    for (const [member, percent] of Object.entries(expense.split || {})) {
+      if (member === expense.paidBy || percent <= 0) continue;
+
+      const owedAmount = (expense.amount * percent) / 100;
+
+      if (expense.paidBy === topGroupCurrentUserName) {
+        return { text: `${member} owes you ₹${owedAmount.toFixed(2)}`, type: "lent" };
+      }
+      if (member === topGroupCurrentUserName) {
+        return { text: `You owe ${expense.paidBy} ₹${owedAmount.toFixed(2)}`, type: "owe" };
+      }
+    }
+    return null;
+  };
+
   return (
     <View style={styles.screen}>
-      <GroupList
-        groups={groups}
-        router={router}
-        onDelete={confirmDeleteGroup}
-      />
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        style={{ marginHorizontal: -12 }}
+        contentContainerStyle={{ paddingHorizontal: 12 }}
+      >
+        {/* Header */}
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.headerTitle}>Expense Tracker</Text>
+            <Text style={styles.headerGreeting}>
+              {getGreeting()}
+              {myName ? `, ${myName}` : ""} 👋
+            </Text>
+          </View>
+          <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn}>
+            <Ionicons name="log-out-outline" size={24} color="#ff4d4f" />
+          </TouchableOpacity>
+        </View>
+
+        {/* Your Groups */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Your Groups</Text>
+        </View>
+
+        <GroupList
+          groups={sortedGroups}
+          router={router}
+          onDelete={confirmDeleteGroup}
+        />
+
+        {/* Recent Expenses */}
+        {topGroup && (
+          <>
+            <View style={[styles.sectionHeaderRow, { marginTop: 24 }]}>
+              <Text style={styles.sectionTitle}>Recent Expenses</Text>
+            </View>
+
+            {topGroupExpenses.length === 0 ? (
+              <Text style={styles.emptyText}>No expenses yet.</Text>
+            ) : (
+              topGroupExpenses.map((expense) => {
+                const categoryObj =
+                  categories.find((c) => c.id === expense.category) ||
+                  categories[0];
+                const oweLine = getExpenseOweLine(expense);
+
+                return (
+                  <TouchableOpacity
+                    key={expense.id}
+                    style={styles.expenseRow}
+                    onPress={() =>
+                      router.push(`/group/${topGroup.id}/expense/${expense.id}`)
+                    }
+                  >
+                    <View
+                      style={[
+                        styles.expenseIconCircle,
+                        { backgroundColor: categoryObj.bg },
+                      ]}
+                    >
+                      <Ionicons
+                        name={categoryObj.icon}
+                        size={22}
+                        color={categoryObj.color}
+                      />
+                    </View>
+
+                    <View style={{ flex: 1, marginLeft: 14 }}>
+                      <Text style={styles.expenseName}>{expense.name}</Text>
+                      {oweLine && (
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            fontWeight: "600",
+                            marginTop: 2,
+                            color: oweLine.type === "owe" ? "#e53935" : "#2e7d32",
+                          }}
+                        >
+                          {oweLine.text}
+                        </Text>
+                      )}
+                    </View>
+
+                    <View style={{ alignItems: "flex-end" }}>
+                      <Text style={styles.expenseAmount}>₹{expense.amount}</Text>
+                      <Text style={styles.expenseDate}>
+                        {new Date(expense.date).toLocaleDateString()}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
+            )}
+          </>
+        )}
+
+        <View style={{ height: 100 }} />
+      </ScrollView>
 
       <TouchableOpacity
         style={styles.fab}

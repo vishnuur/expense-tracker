@@ -1,5 +1,6 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getApp, getApps, initializeApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
+import { getAuth, getReactNativePersistence, initializeAuth } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
 
 const firebaseConfig = {
@@ -12,7 +13,14 @@ const firebaseConfig = {
   measurementId: "G-D5PM3TZK1M",
 };
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const appAlreadyInitialized = getApps().length > 0;
+const app = appAlreadyInitialized ? getApp() : initializeApp(firebaseConfig);
 
-export const auth = getAuth(app);
+// initializeAuth throws if called more than once on the same app (e.g. Fast Refresh),
+// so fall back to getAuth in that case.
+export const auth = appAlreadyInitialized
+  ? getAuth(app)
+  : initializeAuth(app, {
+      persistence: getReactNativePersistence(AsyncStorage),
+    });
 export const db = getFirestore(app);

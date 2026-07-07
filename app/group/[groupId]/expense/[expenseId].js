@@ -1,21 +1,44 @@
 import { loadGroups } from "@/hooks/storage/groupStorage";
-import { useLocalSearchParams } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
 import { useEffect, useState } from "react";
-import { Image, ScrollView, Text, View } from "react-native";
+import {
+  Alert,
+  ScrollView,
+  Share,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import { categories } from "../../../../constants/categories";
+import { auth, db } from "../../../../firebaseConfig";
+import { sendPushNotification } from "../../../../utils/pushNotifications";
+
+const AVATAR_COLORS = [
+  { bg: "#DDEBFF", color: "#1779ff" },
+  { bg: "#DFF5E3", color: "#2e7d32" },
+  { bg: "#F3E8FF", color: "#8e44ad" },
+  { bg: "#FDEDE3", color: "#e67e22" },
+  { bg: "#FCE4EC", color: "#d81b60" },
+];
 
 export default function ExpenseDetails() {
   const { groupId, expenseId } = useLocalSearchParams();
+  const navigation = useNavigation();
+  const router = useRouter();
+  const [group, setGroup] = useState(null);
   const [expense, setExpense] = useState(null);
 
   useEffect(() => {
     const loadExpense = async () => {
       try {
         const groups = await loadGroups();
-        const group = groups.find((g) => g.id === groupId);
-        if (!group) return;
+        const g = groups.find((gr) => gr.id === groupId);
+        if (!g) return;
 
-        const exp = group.expenses?.find((e) => e.id === expenseId);
+        const exp = g.expenses?.find((e) => e.id === expenseId);
+        setGroup(g);
         setExpense(exp ?? null);
       } catch (error) {
         console.log("Error loading expense", error);
@@ -25,7 +48,41 @@ export default function ExpenseDetails() {
     loadExpense();
   }, [groupId, expenseId]);
 
-  if (!expense)
+  const deleteThisExpense = () => {
+    Alert.alert("Delete Expense", `Delete "${expense.name}"?`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: async () => {
+          const updatedExpenses = group.expenses.filter(
+            (e) => e.id !== expense.id
+          );
+          await updateDoc(doc(db, "groups", group.id), {
+            expenses: updatedExpenses,
+          });
+          router.back();
+        },
+      },
+    ]);
+  };
+
+  useEffect(() => {
+    if (!expense) return;
+    navigation.setOptions({
+      headerShown: true,
+      headerTitle: "",
+      headerShadowVisible: false,
+      headerStyle: { backgroundColor: "#f5f5f5" },
+      headerRight: () => (
+        <TouchableOpacity onPress={deleteThisExpense} style={{ padding: 8 }}>
+          <Ionicons name="ellipsis-vertical" size={20} color="#222" />
+        </TouchableOpacity>
+      ),
+    });
+  }, [expense, group]);
+
+  if (!expense || !group)
     return (
       <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
         <Text style={{ color: "#888", fontSize: 16 }}>Loading...</Text>
@@ -34,8 +91,80 @@ export default function ExpenseDetails() {
 
   const categoryObj = categories.find((c) => c.id === expense.category) || {
     name: "General",
-    icon: null,
-    color: "#ccc",
+    icon: "albums",
+    bg: "#EEF0F4",
+    color: "#6b7280",
+  };
+
+  const currentUserName = group.members?.find(
+    (m) => m.uid === auth.currentUser?.uid
+  )?.name;
+
+  const avatarColorFor = (name) => {
+    const idx = group.members?.findIndex((m) => m.name === name) ?? -1;
+    return AVATAR_COLORS[idx >= 0 ? idx % AVATAR_COLORS.length : 0];
+  };
+
+  const isPayer = expense.paidBy === currentUserName;
+  const mySplitShare = currentUserName
+    ? Number(expense.split?.[currentUserName]) || 0
+    : 0;
+  const inSplit = !isPayer && mySplitShare > 0;
+
+  const participants = Object.entries(expense.split || {}).filter(
+    ([, percent]) => percent > 0
+  );
+
+  const owedToMe = isPayer
+    ? participants
+        .filter(([member]) => member !== currentUserName)
+        .map(([member, percent]) => ({
+          member,
+          amount: (expense.amount * percent) / 100,
+        }))
+    : [];
+
+  const iOwe = inSplit
+    ? {
+        member: expense.paidBy,
+        amount: (expense.amount * mySplitShare) / 100,
+      }
+    : null;
+
+  const bannerType = isPayer ? "paid" : inSplit ? "owe" : "neutral";
+
+  const remindPerson = async (name, amount) => {
+    const memberUid = group.members?.find((m) => m.name === name)?.uid;
+
+    try {
+      const token = memberUid
+        ? (await getDoc(doc(db, "userDirectory", memberUid))).data()?.pushToken
+        : null;
+
+      if (token) {
+        await sendPushNotification(
+          token,
+          "Payment Reminder",
+          `You owe ₹${amount.toFixed(2)} for "${expense.name}"`,
+          { type: "reminder", groupId: group.id, expenseId: expense.id }
+        );
+        Alert.alert("Reminder sent", `${name} has been notified.`);
+        return;
+      }
+    } catch (err) {
+      console.log("Failed to send push reminder", err);
+    }
+
+    // fallback: person hasn't registered for push yet (or the send failed)
+    try {
+      await Share.share({
+        message: `Hey ${name}, just a reminder — you owe ₹${amount.toFixed(
+          2
+        )} for "${expense.name}" 🙂`,
+      });
+    } catch {
+      // user cancelled share sheet, nothing to do
+    }
   };
 
   return (
@@ -46,90 +175,414 @@ export default function ExpenseDetails() {
         flexGrow: 1,
       }}
     >
-      {/* Expense Header */}
+      {/* Title + category icon */}
       <View
         style={{
-          backgroundColor: "#fff",
-          borderRadius: 12,
-          padding: 16,
-          marginBottom: 16,
-          shadowColor: "#000",
-          shadowOpacity: 0.05,
-          shadowRadius: 5,
-          elevation: 2,
+          width: 72,
+          height: 72,
+          borderRadius: 36,
+          backgroundColor: categoryObj.bg,
+          justifyContent: "center",
+          alignItems: "center",
+          marginBottom: 12,
         }}
       >
-        <Text style={{ fontSize: 24, fontWeight: "700", color: "#222" }}>
-          {expense.name}
-        </Text>
+        <Ionicons name={categoryObj.icon} size={32} color={categoryObj.color} />
+      </View>
 
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            marginTop: 12,
-          }}
+      <Text style={{ fontSize: 28, fontWeight: "800", color: "#1a1a1a" }}>
+        {expense.name}
+      </Text>
+
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          alignSelf: "flex-start",
+          backgroundColor: categoryObj.bg,
+          borderRadius: 999,
+          paddingHorizontal: 12,
+          paddingVertical: 6,
+          marginTop: 10,
+          marginBottom: 20,
+        }}
+      >
+        <Ionicons
+          name={categoryObj.icon}
+          size={14}
+          color={categoryObj.color}
+          style={{ marginRight: 6 }}
+        />
+        <Text
+          style={{ color: categoryObj.color, fontWeight: "600", fontSize: 13 }}
         >
-          {categoryObj.icon && (
-            <Image
-              source={categoryObj.icon}
-              style={{ width: 24, height: 24, marginRight: 8 }}
-              resizeMode="contain"
-            />
-          )}
-          <Text style={{ fontSize: 16, color: "#555" }}>
-            Category: {categoryObj.name}
+          {categoryObj.name}
+        </Text>
+      </View>
+
+      {/* Amount / Paid by / Date */}
+      <View
+        style={{
+          flexDirection: "row",
+          backgroundColor: "#fff",
+          borderRadius: 16,
+          padding: 16,
+          shadowColor: "#000",
+          shadowOpacity: 0.05,
+          shadowRadius: 8,
+          elevation: 2,
+          marginBottom: 16,
+        }}
+      >
+        <View style={{ flex: 1, alignItems: "center" }}>
+          <View
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 20,
+              backgroundColor: "#E3F5E9",
+              justifyContent: "center",
+              alignItems: "center",
+              marginBottom: 8,
+            }}
+          >
+            <Text style={{ color: "#2e7d32", fontWeight: "800", fontSize: 16 }}>
+              ₹
+            </Text>
+          </View>
+          <Text style={{ color: "#8e8e93", fontSize: 12 }}>Amount</Text>
+          <Text style={{ fontWeight: "700", color: "#222", marginTop: 2 }}>
+            ₹{expense.amount.toFixed(2)}
           </Text>
         </View>
 
-        <Text style={{ marginTop: 8, color: "#555" }}>
-          Amount: ₹{expense.amount.toFixed(2)}
-        </Text>
-        <Text style={{ color: "#555" }}>Paid by: {expense.paidBy}</Text>
-        <Text style={{ color: "#555" }}>
-          Date: {new Date(expense.date).toLocaleString()}
-        </Text>
+        <View style={{ width: 1, backgroundColor: "#eee" }} />
+
+        <View style={{ flex: 1, alignItems: "center" }}>
+          <View
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 20,
+              backgroundColor: "#E3ECFB",
+              justifyContent: "center",
+              alignItems: "center",
+              marginBottom: 8,
+            }}
+          >
+            <Ionicons name="person" size={18} color="#1779ff" />
+          </View>
+          <Text style={{ color: "#8e8e93", fontSize: 12 }}>Paid by</Text>
+          <Text
+            style={{ fontWeight: "700", color: "#222", marginTop: 2 }}
+            numberOfLines={1}
+          >
+            {expense.paidBy}
+          </Text>
+        </View>
+
+        <View style={{ width: 1, backgroundColor: "#eee" }} />
+
+        <View style={{ flex: 1, alignItems: "center" }}>
+          <View
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 20,
+              backgroundColor: "#F3E8FF",
+              justifyContent: "center",
+              alignItems: "center",
+              marginBottom: 8,
+            }}
+          >
+            <Ionicons name="calendar" size={18} color="#8e44ad" />
+          </View>
+          <Text style={{ color: "#8e8e93", fontSize: 12 }}>Date & Time</Text>
+          <Text
+            style={{
+              fontWeight: "700",
+              color: "#222",
+              marginTop: 2,
+              fontSize: 12,
+              textAlign: "center",
+            }}
+          >
+            {new Date(expense.date).toLocaleDateString(undefined, {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+            })}
+            {"\n"}
+            {new Date(expense.date).toLocaleTimeString(undefined, {
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+          </Text>
+        </View>
+      </View>
+
+      {/* Status banner */}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          backgroundColor:
+            bannerType === "paid"
+              ? "#E9F7EF"
+              : bannerType === "owe"
+              ? "#FDEAEA"
+              : "#EEF0F4",
+          borderRadius: 16,
+          padding: 16,
+          marginBottom: 20,
+        }}
+      >
+        <View
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: 18,
+            backgroundColor:
+              bannerType === "paid"
+                ? "#2e7d32"
+                : bannerType === "owe"
+                ? "#e53935"
+                : "#9ca3af",
+            justifyContent: "center",
+            alignItems: "center",
+            marginRight: 12,
+          }}
+        >
+          <Ionicons
+            name={
+              bannerType === "paid"
+                ? "checkmark"
+                : bannerType === "owe"
+                ? "alert"
+                : "information"
+            }
+            size={18}
+            color="#fff"
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontWeight: "700", color: "#222", fontSize: 15 }}>
+            {bannerType === "paid"
+              ? "You paid"
+              : bannerType === "owe"
+              ? "You owe"
+              : `Paid by ${expense.paidBy}`}
+          </Text>
+          <Text style={{ color: "#666", fontSize: 13, marginTop: 2 }}>
+            {bannerType === "paid"
+              ? "This expense was paid by you."
+              : bannerType === "owe"
+              ? `This expense was paid by ${expense.paidBy}.`
+              : "You're not part of this split."}
+          </Text>
+        </View>
       </View>
 
       {/* Split Details */}
       <View
         style={{
+          flexDirection: "row",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: 12,
+        }}
+      >
+        <Text style={{ fontSize: 18, fontWeight: "700", color: "#1a1a1a" }}>
+          Split Details
+        </Text>
+        <View
+          style={{
+            backgroundColor: "#E3ECFB",
+            borderRadius: 999,
+            paddingHorizontal: 12,
+            paddingVertical: 4,
+          }}
+        >
+          <Text style={{ color: "#1779ff", fontWeight: "600", fontSize: 13 }}>
+            {participants.length} people
+          </Text>
+        </View>
+      </View>
+
+      <View
+        style={{
           backgroundColor: "#fff",
-          borderRadius: 12,
+          borderRadius: 16,
           padding: 16,
           shadowColor: "#000",
           shadowOpacity: 0.05,
-          shadowRadius: 5,
+          shadowRadius: 8,
           elevation: 2,
+          marginBottom: 16,
         }}
       >
-        <Text style={{ fontSize: 18, fontWeight: "600", marginBottom: 12 }}>
-          Split
-        </Text>
-        {Object.entries(expense.split).map(([member, percent]) => (
-          <View
-            key={member}
-            style={{
-              flexDirection: "row",
-              justifyContent: "space-between",
-              marginBottom: 8,
-            }}
-          >
-            <Text style={{ color: "#555" }}>
-              {member} ({percent}%)
-            </Text>
-            <Text
+        {participants.map(([member, percent], idx) => {
+          const palette = avatarColorFor(member);
+          const paid = member === expense.paidBy;
+
+          return (
+            <View
+              key={member}
               style={{
-                color: member !== expense.paidBy ? "#ff4d4f" : "#28a745",
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: idx < participants.length - 1 ? 14 : 0,
               }}
             >
-              {member !== expense.paidBy
-                ? `owes ₹${((expense.amount * percent) / 100).toFixed(2)}`
-                : "paid"}
-            </Text>
-          </View>
-        ))}
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <View
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 18,
+                    backgroundColor: palette.bg,
+                    justifyContent: "center",
+                    alignItems: "center",
+                    marginRight: 10,
+                  }}
+                >
+                  <Text style={{ color: palette.color, fontWeight: "700" }}>
+                    {member?.[0]?.toUpperCase()}
+                  </Text>
+                </View>
+                <View>
+                  <Text style={{ fontWeight: "700", color: "#222" }}>
+                    {member}
+                    {member === currentUserName ? " (You)" : ""}
+                  </Text>
+                  <Text style={{ color: "#8e8e93", fontSize: 12 }}>
+                    {percent}%
+                  </Text>
+                </View>
+              </View>
+
+              <View style={{ alignItems: "flex-end" }}>
+                <Text
+                  style={{
+                    color: paid ? "#2e7d32" : "#e53935",
+                    fontWeight: "700",
+                    fontSize: 13,
+                  }}
+                >
+                  {paid ? "paid" : "owes"}
+                </Text>
+                <Text style={{ color: "#222", marginTop: 2 }}>
+                  ₹{((expense.amount * percent) / 100).toFixed(2)}
+                </Text>
+              </View>
+            </View>
+          );
+        })}
       </View>
+
+      {/* Personal summary */}
+      {(owedToMe.length > 0 || iOwe) && (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            backgroundColor: "#EEF2FF",
+            borderRadius: 16,
+            padding: 18,
+            marginBottom: 16,
+          }}
+        >
+          <View
+            style={{
+              width: 48,
+              height: 48,
+              borderRadius: 24,
+              backgroundColor: "rgba(23,121,255,0.12)",
+              justifyContent: "center",
+              alignItems: "center",
+              marginRight: 14,
+            }}
+          >
+            <Ionicons name="wallet" size={22} color="#1779ff" />
+          </View>
+
+          <View style={{ flex: 1 }}>
+            {iOwe ? (
+              <>
+                <Text style={{ color: "#e53935", fontWeight: "700", fontSize: 15 }}>
+                  You owe {iOwe.member}
+                </Text>
+                <Text
+                  style={{
+                    color: "#e53935",
+                    fontWeight: "800",
+                    fontSize: 26,
+                    marginTop: 2,
+                  }}
+                >
+                  ₹{iOwe.amount.toFixed(2)}
+                </Text>
+              </>
+            ) : owedToMe.length === 1 ? (
+              <>
+                <Text style={{ color: "#2e7d32", fontWeight: "700", fontSize: 15 }}>
+                  {owedToMe[0].member} owes you
+                </Text>
+                <Text
+                  style={{
+                    color: "#2e7d32",
+                    fontWeight: "800",
+                    fontSize: 26,
+                    marginTop: 2,
+                  }}
+                >
+                  ₹{owedToMe[0].amount.toFixed(2)}
+                </Text>
+              </>
+            ) : (
+              owedToMe.map((o, i) => (
+                <Text
+                  key={o.member}
+                  style={{
+                    color: "#2e7d32",
+                    fontWeight: "600",
+                    fontSize: 15,
+                    marginTop: i > 0 ? 6 : 0,
+                  }}
+                >
+                  {o.member} owes you ₹{o.amount.toFixed(2)}
+                </Text>
+              ))
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* Remind CTA — only when exactly one person owes the current user */}
+      {owedToMe.length === 1 && (
+        <TouchableOpacity
+          onPress={() => remindPerson(owedToMe[0].member, owedToMe[0].amount)}
+          style={{
+            flexDirection: "row",
+            justifyContent: "center",
+            alignItems: "center",
+            backgroundColor: "#1779ff",
+            borderRadius: 16,
+            padding: 18,
+          }}
+        >
+          <Ionicons
+            name="chatbubble-ellipses"
+            size={20}
+            color="#fff"
+            style={{ marginRight: 10 }}
+          />
+          <Text style={{ color: "#fff", fontWeight: "700", fontSize: 16 }}>
+            Remind {owedToMe[0].member}
+          </Text>
+        </TouchableOpacity>
+      )}
     </ScrollView>
   );
 }

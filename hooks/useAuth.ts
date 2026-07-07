@@ -1,6 +1,7 @@
 import { onAuthStateChanged, User } from "firebase/auth";
 import { useEffect, useState } from "react";
 import { auth } from "../firebaseConfig";
+import { registerForPushNotificationsAsync } from "../utils/pushNotifications";
 
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null);
@@ -8,9 +9,12 @@ export function useAuth() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
-      console.log(u, "authstate changes");
       setUser(u);
       setLoading(false);
+
+      if (u) {
+        registerForPushNotificationsAsync().catch(() => {});
+      }
     });
 
     return unsub;

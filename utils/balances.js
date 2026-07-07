@@ -1,10 +1,10 @@
-export const calculateNetBalances = (group) => {
-  if (!group || !group.expenses) return [];
-
+export const calculateRawBalances = (group) => {
   const balances = {};
+  if (!group) return balances;
+
   group?.members?.forEach((m) => (balances[m.name] = 0));
 
-  group.expenses.forEach((exp) => {
+  (group.expenses || []).forEach((exp) => {
     const { amount, paidBy, split } = exp;
 
     Object.entries(split).forEach(([member, percent]) => {
@@ -15,6 +15,21 @@ export const calculateNetBalances = (group) => {
       }
     });
   });
+
+  if (group.settlements && group.settlements.length > 0) {
+    group.settlements.forEach((s) => {
+      balances[s.from] += parseFloat(s.amount);
+      balances[s.to] -= parseFloat(s.amount);
+    });
+  }
+
+  return balances;
+};
+
+export const calculateNetBalances = (group) => {
+  if (!group || !group.expenses) return [];
+
+  const balances = calculateRawBalances(group);
 
   const creditors = [];
   const debtors = [];

@@ -1,44 +1,30 @@
 import { useEffect } from "react";
 import { Platform } from "react-native";
-import {
-  ensureExpenseDetectionChannel,
-  showExpenseDetectedNotification,
-} from "../sms/NotificationService";
-import { requestSmsPermissions, startSmsListener } from "../sms/SmsReceiver";
+import { ensureExpenseDetectionChannel } from "../sms/NotificationService";
+import { requestSmsPermissions } from "../sms/SmsReceiver";
 
-// Android-only: while `enabled`, listens for incoming payment SMS and shows
-// a local notification when one is detected. Tapping that notification is
-// handled separately in app/_layout.tsx (routes into the existing Add
-// Expense flow — see sms/ExpenseNavigation.ts).
+// Android-only: while `enabled`, makes sure the "expense-detection"
+// notification channel exists and that SMS permissions are granted.
+//
+// Actual SMS detection happens natively in a manifest-registered
+// BroadcastReceiver (modules/sms-receiver) rather than a JS listener here —
+// that's the only way it keeps working after the app process is killed.
+// Tapping the resulting notification deep-links to app/sms-expense.tsx,
+// which resolves the rest (which group, opening the Add Expense modal).
 //
 // Notification permission (Android 13+) is intentionally NOT requested here
-// — hooks/useAuth.ts's push registration already asks for it on the same
-// login trigger, and calling expo-notifications' permission request from
-// two places at once causes the second call's promise to hang indefinitely
-// (its native module only tracks one outstanding request at a time).
+// — hooks/useAuth.ts's push registration already asks for it. `enabled`
+// must stay gated on that request having settled (see the caller in
+// app/_layout.tsx): Android only allows one requestPermissions() call in
+// flight per Activity, so firing the SMS permission request at the same
+// time as the notification permission request causes one of them to be
+// silently dropped/denied with no dialog ever shown.
 export function useSmsExpenseDetector(enabled: boolean) {
   useEffect(() => {
     if (!enabled || Platform.OS !== "android") return;
 
-    let stopListening: (() => void) | null = null;
-    let cancelled = false;
-
-    const setup = async () => {
-      await ensureExpenseDetectionChannel();
-
-      const hasSmsPermission = await requestSmsPermissions();
-      if (!hasSmsPermission || cancelled) return;
-
-      stopListening = startSmsListener((expense) => {
-        showExpenseDetectedNotification(expense);
-      });
-    };
-
-    setup().catch((err) => console.log("[sms] setup failed:", err));
-
-    return () => {
-      cancelled = true;
-      stopListening?.();
-    };
+    ensureExpenseDetectionChannel()
+      .then(() => requestSmsPermissions())
+      .catch((err) => console.log("[sms] setup failed:", err));
   }, [enabled]);
 }

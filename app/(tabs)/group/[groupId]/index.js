@@ -1,3 +1,4 @@
+import CoinDropLoader from "@/components/CoinDropLoader";
 import SelectedUserChips from "@/components/groups/SelectedUserChips";
 import UserSearchSelect from "@/components/groups/UserSearchSelect";
 import { searchUsers } from "@/hooks/useUserSearch";
@@ -31,7 +32,40 @@ import { FAB, Provider } from "react-native-paper";
 import uuid from "react-native-uuid";
 import { categories } from "../../../../constants/categories"; // adjust path
 import { auth, db } from "../../../../firebaseConfig";
+import { guessCategoryFromTitle } from "../../../../utils/guessCategory";
+import { sendPushNotification } from "../../../../utils/pushNotifications";
 import GroupMembers from "../../../GroupMembersAccordian";
+
+// Defaults the Add Expense modal's "Paid By" to whichever member is the
+// logged-in user, falling back to the first member if they're not found
+// (e.g. a stale/shared group document).
+const defaultPayerName = (members) =>
+  members.find((m) => m.uid === auth.currentUser?.uid)?.name ??
+  members[0]?.name ??
+  "";
+
+// Push-notifies every group member except whoever just performed the
+// action (looked up by uid, not name, since names aren't guaranteed
+// unique). Silently skips members who haven't registered for push yet —
+// this is a background nice-to-have, not a user-facing action like the
+// explicit "remind" button, so there's no fallback share-sheet here.
+const notifyOtherMembers = async (members, title, body, data) => {
+  const actingUid = auth.currentUser?.uid;
+  const others = (members || []).filter((m) => m.uid !== actingUid);
+
+  await Promise.all(
+    others.map(async (member) => {
+      try {
+        const token = (
+          await getDoc(doc(db, "userDirectory", member.uid))
+        ).data()?.pushToken;
+        if (token) await sendPushNotification(token, title, body, data);
+      } catch (err) {
+        console.log("Failed to notify", member.name, err);
+      }
+    })
+  );
+};
 
 export default function GroupHistory() {
   const params = useLocalSearchParams();
@@ -46,6 +80,9 @@ export default function GroupHistory() {
   const [expenseName, setExpenseName] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseCategory, setExpenseCategory] = useState(categories[0].id);
+  // Tracks whether the user has manually picked a category themselves, so
+  // the keyword-based auto-suggestion (below) stops overriding their choice.
+  const [categoryManuallySet, setCategoryManuallySet] = useState(false);
   const [paidBy, setPaidBy] = useState("");
   const [splitPercentages, setSplitPercentages] = useState({}); // { memberName: percent }
   const [editingExpenseId, setEditingExpenseId] = useState(null);
@@ -101,7 +138,7 @@ export default function GroupHistory() {
           </TouchableOpacity>
         ),
       });
-      if (group.members.length > 0) setPaidBy(group.members[0].name);
+      if (group.members.length > 0) setPaidBy(defaultPayerName(group.members));
       // default split equally
       const defaultSplit = {};
       group.members.forEach(
@@ -130,7 +167,7 @@ export default function GroupHistory() {
     const targetGroup = allGroups.find((g) => g.id === selectedExpenseGroupId);
     if (!targetGroup?.members?.length) return;
 
-    setPaidBy(targetGroup.members[0].name);
+    setPaidBy(defaultPayerName(targetGroup.members));
     const defaultSplit = {};
     targetGroup.members.forEach(
       (m) => (defaultSplit[m.name] = 100 / targetGroup.members.length)
@@ -151,6 +188,17 @@ export default function GroupHistory() {
     if (params.prefillAmount) setExpenseAmount(String(params.prefillAmount));
     setModalVisible(true);
   }, [group, params.openAddExpense, params.prefillTitle, params.prefillAmount]);
+
+  // Suggest a category from the expense title (e.g. "Swiggy" -> Ordering In)
+  // as the user types or when a title arrives prefilled from a notification.
+  // Only for new expenses, and only until the user picks a category
+  // themselves — see the Category Picker's onValueChange below.
+  useEffect(() => {
+    if (editingExpenseId || categoryManuallySet) return;
+
+    const guessed = guessCategoryFromTitle(expenseName);
+    if (guessed) setExpenseCategory(guessed);
+  }, [expenseName, editingExpenseId, categoryManuallySet]);
 
   // Member search for "Add Member"
   useEffect(() => {
@@ -261,12 +309,12 @@ export default function GroupHistory() {
     const isCurrentGroup = targetGroupId === group.id;
 
     // We already have live data for the current group; for any other group
-    // picked from the dropdown, read its latest expenses once so we don't
+    // picked from the dropdown, read its latest doc once so we don't
     // clobber concurrent edits made elsewhere.
-    const targetExpenses = isCurrentGroup
-      ? group.expenses
-      : (await getDoc(doc(db, "groups", targetGroupId))).data()?.expenses ||
-        [];
+    const targetGroupData = isCurrentGroup
+      ? group
+      : (await getDoc(doc(db, "groups", targetGroupId))).data() || {};
+    const targetExpenses = targetGroupData.expenses || [];
 
     const newExpense = {
       id: editingExpenseId ? editingExpenseId : uuid.v4(),
@@ -285,11 +333,23 @@ export default function GroupHistory() {
     await updateDoc(doc(db, "groups", targetGroupId), {
       expenses: updatedExpenses,
     });
+
+    // Notify the rest of the group — not editing (they've already seen it),
+    // and not the person who just added it.
+    if (!editingExpenseId) {
+      notifyOtherMembers(
+        targetGroupData.members,
+        "New expense added",
+        `${paidBy} added ₹${newExpense.amount} for "${newExpense.name}" in ${targetGroupData.title}`,
+        { groupId: targetGroupId, expenseId: newExpense.id }
+      );
+    }
+
     // reset modal
     setExpenseName("");
     setExpenseAmount("");
     setExpenseCategory(categories[0].id);
-    setPaidBy(group.members[0].name);
+    setPaidBy(defaultPayerName(group.members));
     const defaultSplit = {};
     group.members.forEach(
       (m) => (defaultSplit[m.name] = 100 / group.members.length)
@@ -297,6 +357,7 @@ export default function GroupHistory() {
     setSplitPercentages(defaultSplit);
     setEditingExpenseId(null);
     setSelectedExpenseGroupId(group.id);
+    setCategoryManuallySet(false);
     setModalVisible(false);
   };
 
@@ -410,7 +471,7 @@ export default function GroupHistory() {
     return results;
   };
 
-  if (!group) return <Text>Loading...</Text>;
+  if (!group) return <CoinDropLoader />;
 
   const simplifiedBalances = getSimplifiedBalances();
   const allSameType =
@@ -962,9 +1023,10 @@ export default function GroupHistory() {
                   >
                     <Picker
                       selectedValue={expenseCategory}
-                      onValueChange={(itemValue) =>
-                        setExpenseCategory(itemValue)
-                      }
+                      onValueChange={(itemValue) => {
+                        setExpenseCategory(itemValue);
+                        setCategoryManuallySet(true);
+                      }}
                       style={{ color: "#222" }}
                     >
                       {categories.map((c) => (
@@ -1047,6 +1109,7 @@ export default function GroupHistory() {
                     onPress={() => {
                       setModalVisible(false);
                       setSelectedExpenseGroupId(group.id);
+                      setCategoryManuallySet(false);
                     }}
                   >
                     <Text style={{ fontWeight: "600", color: "#333" }}>

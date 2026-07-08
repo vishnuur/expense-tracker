@@ -1,3 +1,4 @@
+import CoinDropLoader from "@/components/CoinDropLoader";
 import { loadGroups } from "@/hooks/storage/groupStorage";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -177,9 +178,7 @@ export default function ExpenseDetails() {
       </View>
 
       {!isLoaded ? (
-        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-          <Text style={{ color: "#888", fontSize: 16 }}>Loading...</Text>
-        </View>
+        <CoinDropLoader />
       ) : (
         <ScrollView
           contentContainerStyle={{

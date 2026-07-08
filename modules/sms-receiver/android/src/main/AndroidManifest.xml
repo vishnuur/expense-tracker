@@ -1,2 +1,21 @@
-<manifest>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!--
+      Static (manifest-registered) receiver so incoming payment SMS are still
+      detected even if the app process isn't running — SMS_RECEIVED is a
+      protected system broadcast, so Android will start this receiver (a
+      brief, minimal process, not a full app launch) even from a fully
+      killed state. This is why detection/notification logic here is plain
+      Kotlin rather than routed through JS: the JS/React runtime isn't
+      guaranteed to be available when this fires.
+    -->
+    <receiver
+      android:name="expo.modules.smsreceiver.SmsPaymentReceiver"
+      android:exported="true"
+      android:permission="android.permission.BROADCAST_SMS">
+      <intent-filter>
+        <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+      </intent-filter>
+    </receiver>
+  </application>
 </manifest>

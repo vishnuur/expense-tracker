@@ -1,12 +1,15 @@
+import RippleLogo from "@/components/auth/RippleLogo";
+import { AUTH_COLORS as COLORS } from "@/constants/authTheme";
+import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useState } from "react";
 import {
+  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
-  useColorScheme,
   View,
 } from "react-native";
 import { auth, db } from "../../firebaseConfig";
@@ -29,22 +32,15 @@ function buildSearchKeywords(displayName: string, email: string) {
 export default function Signup() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
 
-  const scheme = useColorScheme();
-
-  const isDark = scheme === "dark";
-
-  const bgColor = isDark ? "#000" : "#fff";
-  const textColor = isDark ? "#fff" : "#000";
-  const inputBg = isDark ? "#111" : "#fff";
-  const borderColor = isDark ? "#333" : "#ccc";
-  const placeholderColor = isDark ? "#888" : "#999";
   const router = useRouter();
 
   const signup = async () => {
     try {
+      setError("");
       if (!name.trim()) {
         setError("Name is required");
         return;
@@ -85,85 +81,152 @@ export default function Signup() {
   };
 
   return (
-    <View
-      style={{
-        flex: 1,
-        padding: 24,
-        justifyContent: "center",
-        backgroundColor: bgColor,
-      }}
-    >
-      <Text
-        style={{
-          fontSize: 24,
-          fontWeight: "700",
-          marginBottom: 20,
-          color: textColor,
+    <View style={{ flex: 1, backgroundColor: COLORS.background }}>
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          padding: 24,
+          justifyContent: "center",
         }}
+        keyboardShouldPersistTaps="handled"
       >
-        Sign Up
-      </Text>
-      <TextInput
-        placeholder="Full Name"
-        value={name}
-        onChangeText={setName}
-        style={{
-          borderWidth: 1,
-          padding: 12,
-          marginBottom: 12,
-          backgroundColor: inputBg,
-          color: textColor,
-          borderColor,
-        }}
-        placeholderTextColor={placeholderColor}
-      />
+        <RippleLogo
+          title="Create Account"
+          subtitle="Start tracking and managing your expenses"
+        />
 
-      <TextInput
-        placeholder="Email"
-        value={email}
-        onChangeText={setEmail}
-        autoCapitalize="none"
-        style={{
-          borderWidth: 1,
-          padding: 12,
-          marginBottom: 12,
-          backgroundColor: inputBg,
-          color: textColor,
-          borderColor,
-        }}
-        placeholderTextColor={placeholderColor}
-      />
+        {/* Full Name */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            borderWidth: 1,
+            borderColor: COLORS.border,
+            borderRadius: 14,
+            backgroundColor: COLORS.card,
+            paddingHorizontal: 16,
+            marginBottom: 16,
+          }}
+        >
+          <Ionicons name="person-outline" size={18} color={COLORS.subtext} />
+          <TextInput
+            placeholder="Full Name"
+            placeholderTextColor={COLORS.placeholder}
+            value={name}
+            onChangeText={setName}
+            style={{
+              flex: 1,
+              paddingVertical: 16,
+              paddingHorizontal: 12,
+              color: COLORS.text,
+              fontSize: 15,
+            }}
+          />
+        </View>
 
-      <TextInput
-        placeholder="Password"
-        secureTextEntry
-        value={password}
-        onChangeText={setPassword}
-        style={{
-          borderWidth: 1,
-          padding: 12,
-          marginBottom: 12,
-          backgroundColor: inputBg,
-          color: textColor,
-          borderColor,
-        }}
-        placeholderTextColor={placeholderColor}
-      />
+        {/* Email */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            borderWidth: 1,
+            borderColor: COLORS.border,
+            borderRadius: 14,
+            backgroundColor: COLORS.card,
+            paddingHorizontal: 16,
+            marginBottom: 16,
+          }}
+        >
+          <Ionicons name="mail-outline" size={18} color={COLORS.subtext} />
+          <TextInput
+            placeholder="Email"
+            placeholderTextColor={COLORS.placeholder}
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+            keyboardType="email-address"
+            style={{
+              flex: 1,
+              paddingVertical: 16,
+              paddingHorizontal: 12,
+              color: COLORS.text,
+              fontSize: 15,
+            }}
+          />
+        </View>
 
-      {error ? <Text style={{ color: "red" }}>{error}</Text> : null}
+        {/* Password */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            borderWidth: 1,
+            borderColor: COLORS.border,
+            borderRadius: 14,
+            backgroundColor: COLORS.card,
+            paddingHorizontal: 16,
+          }}
+        >
+          <Ionicons name="lock-closed-outline" size={18} color={COLORS.subtext} />
+          <TextInput
+            placeholder="Password"
+            placeholderTextColor={COLORS.placeholder}
+            secureTextEntry={!showPassword}
+            value={password}
+            onChangeText={setPassword}
+            style={{
+              flex: 1,
+              paddingVertical: 16,
+              paddingHorizontal: 12,
+              color: COLORS.text,
+              fontSize: 15,
+            }}
+          />
+          <TouchableOpacity onPress={() => setShowPassword(!showPassword)} hitSlop={10}>
+            <Ionicons
+              name={showPassword ? "eye-off-outline" : "eye-outline"}
+              size={18}
+              color={COLORS.subtext}
+            />
+          </TouchableOpacity>
+        </View>
 
-      <TouchableOpacity
-        onPress={signup}
-        style={{
-          marginTop: 12,
-          backgroundColor: "#1779ff",
-          padding: 14,
-          alignItems: "center",
-          borderRadius: 8,
-        }}
-      >
-        <Text style={{ color: "#fff", fontWeight: "600" }}>Create Account</Text>
-      </TouchableOpacity>
+        {error ? (
+          <Text style={{ color: COLORS.danger, marginTop: 12, fontSize: 13 }}>{error}</Text>
+        ) : null}
+
+        <TouchableOpacity
+          onPress={signup}
+          style={{
+            marginTop: 24,
+            backgroundColor: COLORS.primary,
+            paddingVertical: 16,
+            alignItems: "center",
+            borderRadius: 14,
+            shadowColor: COLORS.primary,
+            shadowOpacity: 0.35,
+            shadowRadius: 10,
+            shadowOffset: { width: 0, height: 4 },
+            elevation: 4,
+          }}
+        >
+          <Text style={{ color: "#fff", fontWeight: "700", fontSize: 16 }}>Create Account</Text>
+        </TouchableOpacity>
+
+        {/* OR divider */}
+        <View style={{ flexDirection: "row", alignItems: "center", marginVertical: 24 }}>
+          <View style={{ flex: 1, height: 1, backgroundColor: COLORS.border }} />
+          <Text style={{ marginHorizontal: 12, color: COLORS.subtext, fontSize: 13 }}>OR</Text>
+          <View style={{ flex: 1, height: 1, backgroundColor: COLORS.border }} />
+        </View>
+
+        <TouchableOpacity onPress={() => router.push("/auth/login")}>
+          <Text style={{ textAlign: "center", color: COLORS.subtext, fontSize: 14 }}>
+            Already have an account?{" "}
+            <Text style={{ color: COLORS.primary, fontWeight: "700" }}>Log in</Text>
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
     </View>
   );
 }

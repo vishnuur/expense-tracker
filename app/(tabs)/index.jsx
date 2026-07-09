@@ -1,21 +1,23 @@
 import CreateGroupModal from "@/components/groups/CreateGroupModal";
 import GroupList from "@/components/groups/GroupList";
+import { useAppTheme } from "@/contexts/AppThemeContext";
+import { useGroups } from "@/hooks/useGroups";
 import { searchUsers } from "@/hooks/useUserSearch";
+import {
+  confirmGroupDeletionForMe,
+  initiateGroupDeletion,
+  undoGroupDeletion,
+} from "@/utils/groupDeletion";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { signOut } from "firebase/auth";
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
-  onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
-  where,
 } from "firebase/firestore";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Image,
@@ -26,8 +28,9 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { categories } from "../../constants/categories";
+import { CATEGORY_COLOR_PRESETS } from "../../constants/categoryIcons";
 import { auth, db } from "../../firebaseConfig";
-import styles from "./homeStyle";
+import createHomeStyles from "./homeStyle";
 
 const getGreeting = () => {
   const hour = new Date().getHours();
@@ -39,10 +42,13 @@ const getGreeting = () => {
 // Shared "vs last month" row for the Quick Summary cards — falls back to a
 // plain "New" when there's no prior-month baseline to compare against.
 const SummaryChange = ({ percentChange, reduced }) => {
+  const { colors } = useAppTheme();
+  const styles = createHomeStyles(colors);
+
   if (percentChange === null) {
     return <Text style={styles.summaryChangeSubtext}>New this month</Text>;
   }
-  const color = reduced ? "#2e7d32" : "#e53935";
+  const color = reduced ? colors.success : colors.danger;
   return (
     <Text style={styles.summaryChangeSubtext}>
       <Ionicons name={reduced ? "arrow-down" : "arrow-up"} size={11} color={color} />{" "}
@@ -56,32 +62,18 @@ const SummaryChange = ({ percentChange, reduced }) => {
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { colors } = useAppTheme();
+  const styles = useMemo(() => createHomeStyles(colors), [colors]);
 
-  const [groups, setGroups] = useState([]);
+  const { groups } = useGroups();
   const [myName, setMyName] = useState("");
   const [modalVisible, setModalVisible] = useState(false);
   const [newGroupTitle, setNewGroupTitle] = useState("");
   const [selectedUsers, setSelectedUsers] = useState([]);
   const [searchText, setSearchText] = useState("");
   const [searchResults, setSearchResults] = useState([]);
-
-  /* ---------------- LOAD GROUPS REALTIME ---------------- */
-  useEffect(() => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
-
-    const q = query(
-      collection(db, "groups"),
-      where("memberIds", "array-contains", uid)
-    );
-
-    const unsub = onSnapshot(q, (snap) => {
-      const data = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setGroups(data);
-    });
-
-    return () => unsub();
-  }, []);
+  const [newGroupIcon, setNewGroupIcon] = useState(null); // null = no custom icon
+  const [newGroupPalette, setNewGroupPalette] = useState(CATEGORY_COLOR_PRESETS[0]);
 
   /* ---------------- LOAD CURRENT USER'S NAME ---------------- */
   useEffect(() => {
@@ -117,21 +109,57 @@ export default function HomeScreen() {
     };
   }, [searchText]);
 
-  const handleLogout = async () => {
-    await signOut(auth);
-    router.replace("/auth/login");
+  /* ---------------- DELETE GROUP ---------------- */
+  // Soft delete: flags the group and notifies the other members instead of
+  // destroying data outright — see utils/groupDeletion.ts for the full
+  // undo/confirm lifecycle.
+  const confirmDeleteGroup = (group) => {
+    Alert.alert(
+      "Delete Group",
+      `Delete "${group.title}"? Other members will be notified and can undo this.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await initiateGroupDeletion(group);
+            } catch (err) {
+              console.log("Failed to delete group", err);
+              Alert.alert(
+                "Something went wrong",
+                "Couldn't delete the group. Please check your connection and try again."
+              );
+            }
+          },
+        },
+      ]
+    );
   };
 
-  /* ---------------- DELETE GROUP ---------------- */
-  const confirmDeleteGroup = (groupId, groupTitle) => {
-    Alert.alert("Delete Group", `Delete "${groupTitle}" and all its data?`, [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: () => deleteDoc(doc(db, "groups", groupId)),
-      },
-    ]);
+  const handleUndoDelete = async (group) => {
+    try {
+      await undoGroupDeletion(group);
+    } catch (err) {
+      console.log("Failed to undo group deletion", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't undo the deletion. Please try again."
+      );
+    }
+  };
+
+  const handleConfirmDelete = async (group) => {
+    try {
+      await confirmGroupDeletionForMe(group.id);
+    } catch (err) {
+      console.log("Failed to confirm group deletion", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't remove the group. Please try again."
+      );
+    }
   };
 
   /* ---------------- ADD GROUP ---------------- */
@@ -144,46 +172,61 @@ export default function HomeScreen() {
       return;
     }
 
-    const uniqueUsersMap = new Map();
+    try {
+      const uniqueUsersMap = new Map();
 
-    const currentSnap = await getDoc(doc(db, "userDirectory", currentUser.uid));
-    const currentProfile = currentSnap.data();
+      const currentSnap = await getDoc(
+        doc(db, "userDirectory", currentUser.uid)
+      );
+      const currentProfile = currentSnap.data();
 
-    uniqueUsersMap.set(currentUser.uid, {
-      uid: currentUser.uid,
-      name: currentProfile?.name || currentUser.email.split("@")[0],
-      role: "owner",
-    });
+      uniqueUsersMap.set(currentUser.uid, {
+        uid: currentUser.uid,
+        name: currentProfile?.name || currentUser.email.split("@")[0],
+        role: "owner",
+      });
 
-    for (const u of selectedUsers) {
-      if (!uniqueUsersMap.has(u.uid)) {
-        const snap = await getDoc(doc(db, "userDirectory", u.uid));
-        const profile = snap.data();
+      for (const u of selectedUsers) {
+        if (!uniqueUsersMap.has(u.uid)) {
+          const snap = await getDoc(doc(db, "userDirectory", u.uid));
+          const profile = snap.data();
 
-        uniqueUsersMap.set(u.uid, {
-          uid: u.uid,
-          name: profile?.name || u.email.split("@")[0],
-          role: "member",
-        });
+          uniqueUsersMap.set(u.uid, {
+            uid: u.uid,
+            name: profile?.name || u.email.split("@")[0],
+            role: "member",
+          });
+        }
       }
+
+      const members = Array.from(uniqueUsersMap.values());
+
+      await setDoc(doc(collection(db, "groups")), {
+        title: newGroupTitle,
+        icon: newGroupIcon
+          ? { name: newGroupIcon, bg: newGroupPalette.bg, color: newGroupPalette.color }
+          : null,
+        members,
+        memberIds: members.map((m) => m.uid),
+        expenses: [],
+        settlements: [],
+        createdBy: currentUser.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      setModalVisible(false);
+      setNewGroupTitle("");
+      setSelectedUsers([]);
+      setSearchText("");
+      setNewGroupIcon(null);
+      setNewGroupPalette(CATEGORY_COLOR_PRESETS[0]);
+    } catch (err) {
+      console.log("Failed to create group", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't create the group. Please check your connection and try again."
+      );
     }
-
-    const members = Array.from(uniqueUsersMap.values());
-
-    await setDoc(doc(collection(db, "groups")), {
-      title: newGroupTitle,
-      members,
-      memberIds: members.map((m) => m.uid),
-      expenses: [],
-      settlements: [],
-      createdBy: currentUser.uid,
-      createdAt: serverTimestamp(),
-    });
-
-    setModalVisible(false);
-    setNewGroupTitle("");
-    setSelectedUsers([]);
-    setSearchText("");
   };
 
   const sortedGroups = [...groups].sort(
@@ -207,13 +250,15 @@ export default function HomeScreen() {
     return totals;
   };
 
+  const topGroupCategories = topGroup?.categories || categories;
+
   const thisMonthTotals = categoryTotalsForMonth(topGroup?.expenses, thisMonthKey);
   const topCategoryId = Object.entries(thisMonthTotals).sort(
     (a, b) => b[1] - a[1]
   )[0]?.[0];
   const topCategoryAmount = topCategoryId ? thisMonthTotals[topCategoryId] : 0;
   const topCategoryObj =
-    categories.find((c) => c.id === topCategoryId) || categories[0];
+    topGroupCategories.find((c) => c.id === topCategoryId) || topGroupCategories[0];
 
   const lastMonthTotals = categoryTotalsForMonth(topGroup?.expenses, lastMonthKey);
   const topCategoryLastMonthAmount = topCategoryId
@@ -261,8 +306,9 @@ export default function HomeScreen() {
     0
   );
   const biggestExpenseObj = biggestExpense
-    ? categories.find((c) => c.id === biggestExpense.category) || categories[0]
-    : categories[0];
+    ? topGroupCategories.find((c) => c.id === biggestExpense.category) ||
+      topGroupCategories[0]
+    : topGroupCategories[0];
 
   const biggestPercentChange =
     biggestExpense && biggestLastMonthAmount > 0
@@ -289,8 +335,11 @@ export default function HomeScreen() {
               {myName ? `, ${myName}` : ""} 👋
             </Text>
           </View>
-          <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn}>
-            <Ionicons name="log-out-outline" size={24} color="#ff4d4f" />
+          <TouchableOpacity
+            onPress={() => router.push("/account")}
+            style={styles.logoutBtn}
+          >
+            <Ionicons name="person-circle-outline" size={28} color={colors.primary} />
           </TouchableOpacity>
         </View>
 
@@ -303,6 +352,8 @@ export default function HomeScreen() {
           groups={sortedGroups}
           router={router}
           onDelete={confirmDeleteGroup}
+          onUndoDelete={handleUndoDelete}
+          onConfirmDelete={handleConfirmDelete}
         />
 
         {/* Quick Summary */}
@@ -321,10 +372,10 @@ export default function HomeScreen() {
                   <View
                     style={[
                       styles.summaryIconCircle,
-                      { backgroundColor: "#E3ECFB" },
+                      { backgroundColor: colors.primaryTint },
                     ]}
                   >
-                    <Ionicons name="wallet" size={18} color="#1779ff" />
+                    <Ionicons name="wallet" size={18} color={colors.primary} />
                   </View>
                   <Text style={styles.summaryLabel}>Total Expenses</Text>
                   <Text style={styles.summaryValue}>
@@ -429,6 +480,10 @@ export default function HomeScreen() {
         searchResults={searchResults}
         selectedUsers={selectedUsers}
         setSelectedUsers={setSelectedUsers}
+        icon={newGroupIcon}
+        setIcon={setNewGroupIcon}
+        palette={newGroupPalette}
+        setPalette={setNewGroupPalette}
         addGroup={addGroup}
       />
     </SafeAreaView>

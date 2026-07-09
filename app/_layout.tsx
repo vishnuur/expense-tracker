@@ -1,5 +1,5 @@
 import CoinDropLoader from "@/components/CoinDropLoader";
-import { useColorScheme } from "@/hooks/use-color-scheme";
+import { AppThemeProvider, useAppTheme } from "@/contexts/AppThemeContext";
 import { useAuth } from "@/hooks/useAuth";
 import { useSmsExpenseDetector } from "@/hooks/useSmsExpenseDetector";
 import {
@@ -14,7 +14,15 @@ import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 export default function RootLayout() {
-  const scheme = useColorScheme();
+  return (
+    <AppThemeProvider>
+      <RootLayoutInner />
+    </AppThemeProvider>
+  );
+}
+
+function RootLayoutInner() {
+  const { scheme, colors } = useAppTheme();
   const { user, loading, pushPermissionSettled } = useAuth();
   const router = useRouter();
   const segments = useSegments();
@@ -60,11 +68,18 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <ThemeProvider value={scheme === "dark" ? DarkTheme : DefaultTheme}>
-        <Stack screenOptions={{ headerShown: false }}>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.background },
+            headerStyle: { backgroundColor: colors.card },
+            headerTintColor: colors.text,
+          }}
+        >
           <Stack.Screen name="auth" />
           <Stack.Screen name="(tabs)" />
         </Stack>
-        <StatusBar style="auto" />
+        <StatusBar style={colors.statusBarStyle} />
       </ThemeProvider>
     </SafeAreaProvider>
   );

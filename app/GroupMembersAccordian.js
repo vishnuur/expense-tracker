@@ -1,3 +1,4 @@
+import { useAppTheme } from "@/contexts/AppThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import { Text, TouchableOpacity, View } from "react-native";
 
@@ -15,11 +16,13 @@ export default function GroupMembers({
   balances,
   onAddMember,
 }) {
+  const { colors } = useAppTheme();
+
   return (
     <View
       style={{
         marginTop: 12,
-        backgroundColor: "#fff",
+        backgroundColor: colors.card,
         borderRadius: 16,
         padding: 14,
         flexDirection: "row",
@@ -39,11 +42,11 @@ export default function GroupMembers({
 
         let badge = null;
         if (isMe) {
-          badge = { text: "You", bg: "#E3ECFB", color: "#1779ff" };
+          badge = { text: "You", bg: colors.primaryTint, color: colors.primary };
         } else if (amt < -0.005) {
-          badge = { text: "Owes you", bg: "#E3F5E9", color: "#2e7d32" };
+          badge = { text: "Owes you", bg: colors.successBg, color: colors.success };
         } else if (amt > 0.005) {
-          badge = { text: "You owe", bg: "#FDEAEA", color: "#e53935" };
+          badge = { text: "You owe", bg: colors.dangerBg, color: colors.danger };
         }
 
         return (
@@ -71,7 +74,7 @@ export default function GroupMembers({
                 {m.name?.[0]?.toUpperCase()}
               </Text>
             </View>
-            <Text style={{ fontWeight: "600", color: "#222", marginRight: 6 }}>
+            <Text style={{ fontWeight: "600", color: colors.text, marginRight: 6 }}>
               {m.name}
             </Text>
             {badge && (
@@ -100,12 +103,12 @@ export default function GroupMembers({
           width: 36,
           height: 36,
           borderRadius: 18,
-          backgroundColor: "#f0f4f8",
+          backgroundColor: colors.chipBg,
           justifyContent: "center",
           alignItems: "center",
         }}
       >
-        <Ionicons name="add" size={20} color="#1779ff" />
+        <Ionicons name="add" size={20} color={colors.primary} />
       </TouchableOpacity>
     </View>
   );

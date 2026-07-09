@@ -1,17 +1,19 @@
 import CoinDropLoader from "@/components/CoinDropLoader";
 import SelectedUserChips from "@/components/groups/SelectedUserChips";
 import UserSearchSelect from "@/components/groups/UserSearchSelect";
+import { useAppTheme } from "@/contexts/AppThemeContext";
 import { searchUsers } from "@/hooks/useUserSearch";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import {
+  arrayUnion,
   collection,
-  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
   query,
+  runTransaction,
   updateDoc,
   where,
 } from "firebase/firestore";
@@ -30,11 +32,13 @@ import {
 } from "react-native";
 import { FAB, Provider } from "react-native-paper";
 import uuid from "react-native-uuid";
-import { categories } from "../../../../constants/categories"; // adjust path
-import { auth, db } from "../../../../firebaseConfig";
-import { guessCategoryFromTitle } from "../../../../utils/guessCategory";
-import { sendPushNotification } from "../../../../utils/pushNotifications";
-import GroupMembers from "../../../GroupMembersAccordian";
+import { categories as DEFAULT_CATEGORIES } from "../../../constants/categories";
+import { auth, db } from "../../../firebaseConfig";
+import { addCategoryKeyword } from "../../../utils/groupCategories";
+import { confirmGroupDeletionForMe, undoGroupDeletion } from "../../../utils/groupDeletion";
+import { guessCategoryFromTitle } from "../../../utils/guessCategory";
+import { notifyOtherMembers } from "../../../utils/notifyMembers";
+import GroupMembers from "../../GroupMembersAccordian";
 
 // Defaults the Add Expense modal's "Paid By" to whichever member is the
 // logged-in user, falling back to the first member if they're not found
@@ -44,42 +48,25 @@ const defaultPayerName = (members) =>
   members[0]?.name ??
   "";
 
-// Push-notifies every group member except whoever just performed the
-// action (looked up by uid, not name, since names aren't guaranteed
-// unique). Silently skips members who haven't registered for push yet —
-// this is a background nice-to-have, not a user-facing action like the
-// explicit "remind" button, so there's no fallback share-sheet here.
-const notifyOtherMembers = async (members, title, body, data) => {
-  const actingUid = auth.currentUser?.uid;
-  const others = (members || []).filter((m) => m.uid !== actingUid);
-
-  await Promise.all(
-    others.map(async (member) => {
-      try {
-        const token = (
-          await getDoc(doc(db, "userDirectory", member.uid))
-        ).data()?.pushToken;
-        if (token) await sendPushNotification(token, title, body, data);
-      } catch (err) {
-        console.log("Failed to notify", member.name, err);
-      }
-    })
-  );
-};
-
 export default function GroupHistory() {
   const params = useLocalSearchParams();
   const { groupId } = params;
   const router = useRouter();
 
   const navigation = useNavigation();
+  const { colors } = useAppTheme();
   const [group, setGroup] = useState(null);
   const [modalVisible, setModalVisible] = useState(false);
+
+  // Categories are per-group (see settings.js); groups created before this
+  // feature existed (or that haven't opened Settings yet) have no
+  // `categories` field, so fall back to the app defaults.
+  const categories = group?.categories || DEFAULT_CATEGORIES;
 
   // Expense modal state
   const [expenseName, setExpenseName] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
-  const [expenseCategory, setExpenseCategory] = useState(categories[0].id);
+  const [expenseCategory, setExpenseCategory] = useState(DEFAULT_CATEGORIES[0].id);
   // Tracks whether the user has manually picked a category themselves, so
   // the keyword-based auto-suggestion (below) stops overriding their choice.
   const [categoryManuallySet, setCategoryManuallySet] = useState(false);
@@ -107,34 +94,80 @@ export default function GroupHistory() {
   const [memberSearchResults, setMemberSearchResults] = useState([]);
   const [selectedNewMembers, setSelectedNewMembers] = useState([]);
 
-  const confirmDeleteGroup = () => {
-    Alert.alert(
-      "Delete Group",
-      `Delete "${group?.title}" and all its data?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            await deleteDoc(doc(db, "groups", groupId));
-            router.replace("/");
-          },
-        },
-      ]
-    );
+  // "Remember this title" checkbox on the Add Expense modal
+  const [rememberTitle, setRememberTitle] = useState(false);
+
+  // Set right before an action of ours causes the group doc to actually be
+  // hard-deleted, so the "doc no longer exists" listener below doesn't pop
+  // a redundant "Group deleted" alert on top of the one we already showed.
+  const selfRemovedGroup = useRef(false);
+
+  // Lets the Add Member search results auto-scroll into view
+  const addMemberScrollRef = useRef(null);
+
+  const handleUndoDelete = async () => {
+    try {
+      await undoGroupDeletion(group);
+    } catch (err) {
+      console.log("Failed to undo group deletion", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't undo the deletion. Please try again."
+      );
+    }
+  };
+
+  const handleConfirmDeleteForMe = async () => {
+    try {
+      selfRemovedGroup.current = true;
+      await confirmGroupDeletionForMe(group.id);
+      router.replace("/");
+    } catch (err) {
+      selfRemovedGroup.current = false;
+      console.log("Failed to confirm group deletion", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't remove the group. Please try again."
+      );
+    }
   };
 
   useEffect(() => {
     if (group) {
       navigation.setOptions({
         title: group.title,
+        headerShown: true,
+        headerTitle: () => (
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            {group.icon && (
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 14,
+                  backgroundColor: group.icon.bg,
+                  justifyContent: "center",
+                  alignItems: "center",
+                  marginRight: 8,
+                }}
+              >
+                <Ionicons name={group.icon.name} size={15} color={group.icon.color} />
+              </View>
+            )}
+            <Text
+              style={{ fontSize: 18, fontWeight: "700", color: colors.text }}
+              numberOfLines={1}
+            >
+              {group.title}
+            </Text>
+          </View>
+        ),
         headerRight: () => (
           <TouchableOpacity
-            onPress={confirmDeleteGroup}
+            onPress={() => router.push(`/group/${groupId}/settings`)}
             style={{ padding: 8 }}
           >
-            <Ionicons name="ellipsis-vertical" size={20} color="#222" />
+            <Ionicons name="settings-outline" size={22} color={colors.text} />
           </TouchableOpacity>
         ),
       });
@@ -146,7 +179,7 @@ export default function GroupHistory() {
       );
       setSplitPercentages(defaultSplit);
     }
-  }, [group]);
+  }, [group, colors]);
 
   // Default the Add Expense modal's Group dropdown to the group this screen
   // is showing. Only runs once per load — doesn't fight the user's own
@@ -196,9 +229,9 @@ export default function GroupHistory() {
   useEffect(() => {
     if (editingExpenseId || categoryManuallySet) return;
 
-    const guessed = guessCategoryFromTitle(expenseName);
+    const guessed = guessCategoryFromTitle(expenseName, categories);
     if (guessed) setExpenseCategory(guessed);
-  }, [expenseName, editingExpenseId, categoryManuallySet]);
+  }, [expenseName, editingExpenseId, categoryManuallySet, categories]);
 
   // Member search for "Add Member"
   useEffect(() => {
@@ -228,10 +261,22 @@ export default function GroupHistory() {
       role: "member",
     }));
 
-    await updateDoc(doc(db, "groups", group.id), {
-      members: [...group.members, ...newMembers],
-      memberIds: [...group.memberIds, ...newMembers.map((m) => m.uid)],
-    });
+    try {
+      // arrayUnion appends atomically, so two members being added by
+      // different people at the same moment can't clobber each other the
+      // way a full-array overwrite would.
+      await updateDoc(doc(db, "groups", group.id), {
+        members: arrayUnion(...newMembers),
+        memberIds: arrayUnion(...newMembers.map((m) => m.uid)),
+      });
+    } catch (err) {
+      console.log("Failed to add members", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't add the member(s). Please check your connection and try again."
+      );
+      return;
+    }
 
     setSelectedNewMembers([]);
     setMemberSearchText("");
@@ -278,6 +323,9 @@ export default function GroupHistory() {
     const unsub = onSnapshot(doc(db, "groups", groupId), (snap) => {
       if (snap.exists()) {
         setGroup({ id: snap.id, ...snap.data() });
+      } else if (!selfRemovedGroup.current) {
+        Alert.alert("Group deleted", "This group no longer exists.");
+        router.replace("/");
       }
     });
 
@@ -308,14 +356,6 @@ export default function GroupHistory() {
       : selectedExpenseGroupId || group.id;
     const isCurrentGroup = targetGroupId === group.id;
 
-    // We already have live data for the current group; for any other group
-    // picked from the dropdown, read its latest doc once so we don't
-    // clobber concurrent edits made elsewhere.
-    const targetGroupData = isCurrentGroup
-      ? group
-      : (await getDoc(doc(db, "groups", targetGroupId))).data() || {};
-    const targetExpenses = targetGroupData.expenses || [];
-
     const newExpense = {
       id: editingExpenseId ? editingExpenseId : uuid.v4(),
       name: expenseName,
@@ -326,29 +366,60 @@ export default function GroupHistory() {
       date: new Date().toISOString(),
     };
 
-    const updatedExpenses = editingExpenseId
-      ? targetExpenses.map((e) => (e.id === editingExpenseId ? newExpense : e))
-      : [...targetExpenses, newExpense];
+    try {
+      if (editingExpenseId) {
+        // Edits always target the current group. Use a transaction instead
+        // of a full-array overwrite so a concurrent add/delete by someone
+        // else in the same group can't be silently clobbered.
+        await runTransaction(db, async (tx) => {
+          const ref = doc(db, "groups", group.id);
+          const snap = await tx.get(ref);
+          const data = snap.data() || {};
+          const updated = (data.expenses || []).map((e) =>
+            e.id === editingExpenseId ? newExpense : e
+          );
+          tx.update(ref, { expenses: updated });
+        });
+      } else {
+        // New expenses are appended atomically via arrayUnion — safe even
+        // if another member adds an expense to the same group at the same
+        // instant, unlike a read-then-overwrite of the whole array.
+        await updateDoc(doc(db, "groups", targetGroupId), {
+          expenses: arrayUnion(newExpense),
+        });
 
-    await updateDoc(doc(db, "groups", targetGroupId), {
-      expenses: updatedExpenses,
-    });
+        const targetGroupData = isCurrentGroup
+          ? group
+          : (await getDoc(doc(db, "groups", targetGroupId))).data() || {};
 
-    // Notify the rest of the group — not editing (they've already seen it),
-    // and not the person who just added it.
-    if (!editingExpenseId) {
-      notifyOtherMembers(
-        targetGroupData.members,
-        "New expense added",
-        `${paidBy} added ₹${newExpense.amount} for "${newExpense.name}" in ${targetGroupData.title}`,
-        { groupId: targetGroupId, expenseId: newExpense.id }
+        notifyOtherMembers(
+          targetGroupData.members,
+          "New expense added",
+          `${paidBy} added ₹${newExpense.amount} for "${newExpense.name}" in ${targetGroupData.title}`,
+          { groupId: targetGroupId, expenseId: newExpense.id }
+        );
+
+        // "Remember this title" — teaches the category to auto-select next
+        // time. Best-effort: shouldn't block the expense save if it fails.
+        if (rememberTitle) {
+          addCategoryKeyword(targetGroupId, expenseCategory, expenseName).catch(
+            (err) => console.log("Failed to remember keyword", err)
+          );
+        }
+      }
+    } catch (err) {
+      console.log("Failed to save expense", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't save the expense. Please check your connection and try again."
       );
+      return;
     }
 
     // reset modal
     setExpenseName("");
     setExpenseAmount("");
-    setExpenseCategory(categories[0].id);
+    setExpenseCategory(categories[0]?.id);
     setPaidBy(defaultPayerName(group.members));
     const defaultSplit = {};
     group.members.forEach(
@@ -358,16 +429,20 @@ export default function GroupHistory() {
     setEditingExpenseId(null);
     setSelectedExpenseGroupId(group.id);
     setCategoryManuallySet(false);
+    setRememberTitle(false);
     setModalVisible(false);
   };
 
   const addSettlement = async () => {
     if (!fromMember || !toMember || !settleAmount || isNaN(settleAmount)) {
-      alert("Please select members and enter a valid amount");
+      Alert.alert(
+        "Invalid input",
+        "Please select members and enter a valid amount"
+      );
       return;
     }
     if (fromMember === toMember) {
-      alert("From and To members cannot be the same");
+      Alert.alert("Invalid input", "From and To members cannot be the same");
       return;
     }
 
@@ -379,14 +454,28 @@ export default function GroupHistory() {
       date: new Date().toISOString(),
     };
 
-    const updatedGroup = {
-      ...group,
-      settlements: [...(group.settlements || []), newSettlement],
-    };
+    try {
+      // Appended atomically — safe even if another settlement or expense
+      // is written to the same group at the same time.
+      await updateDoc(doc(db, "groups", group.id), {
+        settlements: arrayUnion(newSettlement),
+      });
 
-    await updateDoc(doc(db, "groups", group.id), {
-      settlements: updatedGroup.settlements,
-    });
+      notifyOtherMembers(
+        group.members,
+        "Settlement recorded",
+        `${fromMember} settled ₹${newSettlement.amount.toFixed(2)} with ${toMember} in ${group.title}`,
+        { groupId: group.id, type: "settlement" }
+      );
+    } catch (err) {
+      console.log("Failed to save settlement", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't save the settlement. Please check your connection and try again."
+      );
+      return;
+    }
+
     // reset modal
     setFromMember("");
     setToMember("");
@@ -406,7 +495,6 @@ export default function GroupHistory() {
 
   // calculate balances
   const calculateBalances = () => {
-    console.log(group?.members);
     if (!group || !group.expenses) return {};
 
     // Step 1: Start with all members at 0
@@ -437,11 +525,21 @@ export default function GroupHistory() {
   };
 
   const deleteExpense = async (expenseId) => {
-    const updatedExpenses = group.expenses.filter((e) => e.id !== expenseId);
-
-    await updateDoc(doc(db, "groups", group.id), {
-      expenses: updatedExpenses,
-    });
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "groups", group.id);
+        const snap = await tx.get(ref);
+        const data = snap.data() || {};
+        const updated = (data.expenses || []).filter((e) => e.id !== expenseId);
+        tx.update(ref, { expenses: updated });
+      });
+    } catch (err) {
+      console.log("Failed to delete expense", err);
+      Alert.alert(
+        "Something went wrong",
+        "Couldn't delete the expense. Please check your connection and try again."
+      );
+    }
   };
 
   const selectedCategoryObj = categories.find((c) => c.id === expenseCategory);
@@ -479,17 +577,71 @@ export default function GroupHistory() {
     simplifiedBalances.every((b) => b.type === simplifiedBalances[0].type);
   const netType = simplifiedBalances.length === 0 ? null : allSameType ? simplifiedBalances[0].type : "mixed";
   const balanceCardBg =
-    netType === "owe" ? "#FDEAEA" : netType === "lent" ? "#E9F7EF" : "#fff";
+    netType === "owe" ? colors.dangerBg : netType === "lent" ? colors.successBg : colors.card;
   const balanceAccentColor =
-    netType === "owe" ? "#e53935" : netType === "lent" ? "#2e7d32" : "#8e8e93";
+    netType === "owe" ? colors.danger : netType === "lent" ? colors.success : colors.subtext;
 
   const rawBalances = calculateBalances();
 
   return (
     <Provider>
-      <View style={{ flex: 1, padding: 16, backgroundColor: "#f5f6fa" }}>
+      <View style={{ flex: 1, padding: 16, backgroundColor: colors.background }}>
+        {/* Pending deletion banner — shown to every member except the one
+            who deleted it (they're auto-confirmed, see utils/groupDeletion.ts) */}
+        {group.pendingDeletion &&
+          !group.pendingDeletion.confirmedBy?.includes(auth.currentUser?.uid) && (
+            <View
+              style={{
+                backgroundColor: colors.pendingBg,
+                borderRadius: 16,
+                padding: 16,
+                marginBottom: 16,
+                borderWidth: 1,
+                borderColor: colors.pendingBorder,
+              }}
+            >
+              <Text style={{ fontWeight: "700", color: colors.danger, marginBottom: 6 }}>
+                {group.pendingDeletion.deletedByName} deleted this group
+              </Text>
+              <Text style={{ color: colors.subtext, fontSize: 13, marginBottom: 12 }}>
+                Undo to keep it, or delete it for yourself too.
+              </Text>
+              <View style={{ flexDirection: "row" }}>
+                <TouchableOpacity
+                  onPress={handleUndoDelete}
+                  style={{
+                    flex: 1,
+                    padding: 12,
+                    borderRadius: 10,
+                    backgroundColor: colors.primary,
+                    alignItems: "center",
+                    marginRight: 8,
+                  }}
+                >
+                  <Text style={{ color: "#fff", fontWeight: "700" }}>Undo</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleConfirmDeleteForMe}
+                  style={{
+                    flex: 1,
+                    padding: 12,
+                    borderRadius: 10,
+                    backgroundColor: colors.card,
+                    alignItems: "center",
+                    borderWidth: 1,
+                    borderColor: colors.danger,
+                  }}
+                >
+                  <Text style={{ color: colors.danger, fontWeight: "700" }}>
+                    Delete for me
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
         {/* Members */}
-        <Text style={{ fontSize: 18, fontWeight: "700", color: "#222" }}>
+        <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text }}>
           Members
         </Text>
         <GroupMembers
@@ -514,7 +666,7 @@ export default function GroupHistory() {
           <View style={{ flex: 1 }}>
             <Text
               style={{
-                color: "#8e8e93",
+                color: colors.subtext,
                 fontSize: 13,
                 fontWeight: "600",
                 marginBottom: 8,
@@ -523,14 +675,14 @@ export default function GroupHistory() {
               Balances
             </Text>
             {simplifiedBalances.length === 0 ? (
-              <Text style={{ color: "#666", fontSize: 16, fontWeight: "600" }}>
+              <Text style={{ color: colors.text, fontSize: 16, fontWeight: "600" }}>
                 All settled up
               </Text>
             ) : simplifiedBalances.length === 1 ? (
               <>
                 <Text
                   style={{
-                    color: simplifiedBalances[0].type === "owe" ? "#e53935" : "#2e7d32",
+                    color: simplifiedBalances[0].type === "owe" ? colors.danger : colors.success,
                     fontWeight: "700",
                     fontSize: 16,
                   }}
@@ -539,7 +691,7 @@ export default function GroupHistory() {
                 </Text>
                 <Text
                   style={{
-                    color: simplifiedBalances[0].type === "owe" ? "#e53935" : "#2e7d32",
+                    color: simplifiedBalances[0].type === "owe" ? colors.danger : colors.success,
                     fontWeight: "800",
                     fontSize: 32,
                     marginTop: 4,
@@ -553,7 +705,7 @@ export default function GroupHistory() {
                 <Text
                   key={idx}
                   style={{
-                    color: b.type === "owe" ? "#e53935" : "#2e7d32",
+                    color: b.type === "owe" ? colors.danger : colors.success,
                     marginBottom: idx < simplifiedBalances.length - 1 ? 6 : 0,
                     fontWeight: "600",
                     fontSize: 15,
@@ -570,7 +722,7 @@ export default function GroupHistory() {
               width: 64,
               height: 64,
               borderRadius: 32,
-              backgroundColor: "rgba(255,255,255,0.6)",
+              backgroundColor: colors.card,
               justifyContent: "center",
               alignItems: "center",
               marginLeft: 12,
@@ -590,28 +742,29 @@ export default function GroupHistory() {
             marginTop: 24,
           }}
         >
-          <Text style={{ fontSize: 18, fontWeight: "700" }}>All Expenses</Text>
+          <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text }}>All Expenses</Text>
 
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
-              backgroundColor: "#fff",
+              backgroundColor: colors.card,
               borderRadius: 999,
               paddingLeft: 14,
               borderWidth: 1,
-              borderColor: "#e5e7eb",
+              borderColor: colors.border,
               overflow: "hidden",
             }}
           >
-            <Ionicons name="filter" size={16} color="#1779ff" />
+            <Ionicons name="filter" size={16} color={colors.primary} />
             <Picker
               selectedValue={selectedMonth}
               onValueChange={(val) => setSelectedMonth(val)}
+              dropdownIconColor={colors.text}
               style={{
                 width: 140,
                 height: 50,
-                color: "#222",
+                color: colors.text,
               }}
             >
               <Picker.Item label="All" value="all" />
@@ -637,13 +790,14 @@ export default function GroupHistory() {
 
         {/* Activity List */}
         {group.expenses.length === 0 && (group.settlements || []).length === 0 ? (
-          <Text style={{ marginTop: 20, textAlign: "center", color: "#888" }}>
+          <Text style={{ marginTop: 20, textAlign: "center", color: colors.subtext }}>
             No expenses yet.
           </Text>
         ) : (
           <FlatList
             data={activityFeed}
             keyExtractor={(item) => `${item.activityType}-${item.id}`}
+            removeClippedSubviews={false}
             renderItem={({ item }) => {
               if (item.activityType === "settlement") {
                 return (
@@ -654,10 +808,10 @@ export default function GroupHistory() {
                       alignItems: "center",
                       marginVertical: 6,
                       padding: 14,
-                      backgroundColor: "#eef7ee",
+                      backgroundColor: colors.successBg,
                       borderRadius: 12,
                       borderLeftWidth: 4,
-                      borderLeftColor: "#2e7d32",
+                      borderLeftColor: colors.success,
                     }}
                   >
                     <View
@@ -670,12 +824,12 @@ export default function GroupHistory() {
                       <Ionicons
                         name="swap-horizontal"
                         size={18}
-                        color="#2e7d32"
+                        color={colors.success}
                         style={{ marginRight: 8 }}
                       />
                       <Text
                         style={{
-                          color: "#2e7d32",
+                          color: colors.success,
                           fontWeight: "600",
                           fontSize: 13,
                         }}
@@ -684,7 +838,7 @@ export default function GroupHistory() {
                         to {item.to}
                       </Text>
                     </View>
-                    <Text style={{ color: "#999", fontSize: 12 }}>
+                    <Text style={{ color: colors.subtext, fontSize: 12 }}>
                       {new Date(item.date).toLocaleDateString()}
                     </Text>
                   </View>
@@ -778,7 +932,7 @@ export default function GroupHistory() {
                     alignItems: "center",
                     marginVertical: 6,
                     padding: 14,
-                    backgroundColor: "#fff",
+                    backgroundColor: colors.card,
                     borderRadius: 12,
                     shadowColor: "#000",
                     shadowOpacity: 0.05,
@@ -808,7 +962,7 @@ export default function GroupHistory() {
                   {/* Middle: Expense name + owes */}
                   <View style={{ flex: 1 }}>
                     <Text
-                      style={{ fontWeight: "700", fontSize: 16, color: "#222" }}
+                      style={{ fontWeight: "700", fontSize: 16, color: colors.text }}
                     >
                       {item.name}
                     </Text>
@@ -818,7 +972,7 @@ export default function GroupHistory() {
                         style={{
                           fontSize: 13,
                           marginTop: 2,
-                          color: o.type === "owe" ? "#e53935" : "#2e7d32",
+                          color: o.type === "owe" ? colors.danger : colors.success,
                           fontWeight: "600",
                         }}
                       >
@@ -829,10 +983,10 @@ export default function GroupHistory() {
 
                   {/* Amount + Date */}
                   <View style={{ alignItems: "flex-end" }}>
-                    <Text style={{ fontWeight: "600", color: "#222" }}>
+                    <Text style={{ fontWeight: "600", color: colors.text }}>
                       ₹{item.amount}
                     </Text>
-                    <Text style={{ color: "#999", fontSize: 12 }}>
+                    <Text style={{ color: colors.subtext, fontSize: 12 }}>
                       {new Date(item.date).toLocaleDateString()}
                     </Text>
                   </View>
@@ -840,7 +994,7 @@ export default function GroupHistory() {
                   <Ionicons
                     name="chevron-forward"
                     size={18}
-                    color="#c7c7cc"
+                    color={colors.subtext}
                     style={{ marginLeft: 8 }}
                   />
                 </TouchableOpacity>
@@ -876,7 +1030,7 @@ export default function GroupHistory() {
               : []),
           ]}
           onStateChange={({ open }) => setFabOpen(open)}
-          fabStyle={{ backgroundColor: "#1779ff" }}
+          fabStyle={{ backgroundColor: colors.primary }}
           visible
         />
 
@@ -885,14 +1039,14 @@ export default function GroupHistory() {
           <View
             style={{
               flex: 1,
-              backgroundColor: "rgba(0,0,0,0.4)",
+              backgroundColor: colors.overlay,
               justifyContent: "center",
             }}
           >
             <View
               style={{
                 margin: 20,
-                backgroundColor: "#fff",
+                backgroundColor: colors.card,
                 borderRadius: 16,
                 padding: 20,
                 maxHeight: "90%",
@@ -902,40 +1056,42 @@ export default function GroupHistory() {
                 elevation: 5,
               }}
             >
-              <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-                <Text
-                  style={{
-                    fontSize: 22,
-                    fontWeight: "700",
-                    marginBottom: 20,
-                    color: "#222",
-                  }}
-                >
-                  Add Expense
-                </Text>
+              <Text
+                style={{
+                  fontSize: 22,
+                  fontWeight: "700",
+                  marginBottom: 20,
+                  color: colors.text,
+                }}
+              >
+                Add Expense
+              </Text>
 
+              <ScrollView contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
                 {/* Group — only shown for new expenses; editing always
                     stays within the current group */}
                 {!editingExpenseId && (
                   <>
                     <Text
-                      style={{ fontWeight: "600", color: "#333" }}
+                      style={{ fontWeight: "600", color: colors.text }}
                     >
                       Group
                     </Text>
                     <View
                       style={{
                         borderWidth: 1,
-                        borderColor: "#ccc",
+                        borderColor: colors.inputBorder,
                         borderRadius: 12,
                         marginTop: 8,
                         overflow: "hidden",
+                        backgroundColor: colors.inputBackground,
                       }}
                     >
                       <Picker
                         selectedValue={selectedExpenseGroupId}
                         onValueChange={(v) => setSelectedExpenseGroupId(v)}
-                        style={{ color: "#222" }}
+                        dropdownIconColor={colors.text}
+                        style={{ color: colors.text }}
                       >
                         {allGroups.map((g) => (
                           <Picker.Item key={g.id} label={g.title} value={g.id} />
@@ -949,14 +1105,15 @@ export default function GroupHistory() {
                 <TextInput
                   style={{
                     borderWidth: 1,
-                    borderColor: "#ccc",
+                    borderColor: colors.inputBorder,
                     borderRadius: 12,
                     padding: 14,
                     marginTop: 12,
-                    backgroundColor: "#f9f9f9",
+                    backgroundColor: colors.inputBackground,
+                    color: colors.text,
                   }}
                   placeholder="Expense Name"
-                  placeholderTextColor="#888"
+                  placeholderTextColor={colors.placeholder}
                   value={expenseName}
                   onChangeText={setExpenseName}
                 />
@@ -965,14 +1122,15 @@ export default function GroupHistory() {
                 <TextInput
                   style={{
                     borderWidth: 1,
-                    borderColor: "#ccc",
+                    borderColor: colors.inputBorder,
                     borderRadius: 12,
                     padding: 14,
                     marginTop: 12,
-                    backgroundColor: "#f9f9f9",
+                    backgroundColor: colors.inputBackground,
+                    color: colors.text,
                   }}
                   placeholder="Amount"
-                  placeholderTextColor="#888"
+                  placeholderTextColor={colors.placeholder}
                   keyboardType="numeric"
                   value={expenseAmount}
                   onChangeText={setExpenseAmount}
@@ -984,7 +1142,7 @@ export default function GroupHistory() {
                     style={{
                       marginBottom: 8,
                       fontWeight: "600",
-                      color: "#333",
+                      color: colors.text,
                     }}
                   >
                     Category
@@ -1003,11 +1161,11 @@ export default function GroupHistory() {
                       <Ionicons
                         name={selectedCategoryObj.icon}
                         size={20}
-                        color="#1779ff"
+                        color={colors.primary}
                         style={{ marginRight: 8 }}
                       />
                     )}
-                    <Text style={{ color: "#333" }}>
+                    <Text style={{ color: colors.text }}>
                       {selectedCategoryObj?.name || "Select Category"}
                     </Text>
                   </View>
@@ -1015,10 +1173,11 @@ export default function GroupHistory() {
                   <View
                     style={{
                       borderWidth: 1,
-                      borderColor: "#ccc",
+                      borderColor: colors.inputBorder,
                       borderRadius: 12,
                       marginTop: 8,
                       overflow: "hidden",
+                      backgroundColor: colors.inputBackground,
                     }}
                   >
                     <Picker
@@ -1027,34 +1186,70 @@ export default function GroupHistory() {
                         setExpenseCategory(itemValue);
                         setCategoryManuallySet(true);
                       }}
-                      style={{ color: "#222" }}
+                      dropdownIconColor={colors.text}
+                      style={{ color: colors.text }}
                     >
                       {categories.map((c) => (
                         <Picker.Item key={c.id} label={c.name} value={c.id} />
                       ))}
                     </Picker>
                   </View>
+
+                  {/* Remember this title — only relevant for new expenses */}
+                  {!editingExpenseId && (
+                    <TouchableOpacity
+                      onPress={() => setRememberTitle(!rememberTitle)}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        marginTop: 12,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 20,
+                          height: 20,
+                          borderRadius: 5,
+                          borderWidth: 1.5,
+                          borderColor: rememberTitle ? colors.primary : colors.inputBorder,
+                          backgroundColor: rememberTitle ? colors.primary : "transparent",
+                          justifyContent: "center",
+                          alignItems: "center",
+                          marginRight: 8,
+                        }}
+                      >
+                        {rememberTitle && (
+                          <Ionicons name="checkmark" size={14} color="#fff" />
+                        )}
+                      </View>
+                      <Text style={{ color: colors.text, fontSize: 13, flex: 1 }}>
+                        Remember this title for this category
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
 
                 {/* Paid By */}
                 <Text
-                  style={{ marginTop: 16, fontWeight: "600", color: "#333" }}
+                  style={{ marginTop: 16, fontWeight: "600", color: colors.text }}
                 >
                   Paid By
                 </Text>
                 <View
                   style={{
                     borderWidth: 1,
-                    borderColor: "#ccc",
+                    borderColor: colors.inputBorder,
                     borderRadius: 12,
                     marginTop: 8,
                     overflow: "hidden",
+                    backgroundColor: colors.inputBackground,
                   }}
                 >
                   <Picker
                     selectedValue={paidBy}
                     onValueChange={(v) => setPaidBy(v)}
-                    style={{ color: "#222" }}
+                    dropdownIconColor={colors.text}
+                    style={{ color: colors.text }}
                   >
                     {group.members.map((m) => (
                       <Picker.Item key={m.id} label={m.name} value={m.name} />
@@ -1064,7 +1259,7 @@ export default function GroupHistory() {
 
                 {/* Split Percentages */}
                 <Text
-                  style={{ marginTop: 16, fontWeight: "600", color: "#333" }}
+                  style={{ marginTop: 16, fontWeight: "600", color: colors.text }}
                 >
                   Split Percentages
                 </Text>
@@ -1077,67 +1272,70 @@ export default function GroupHistory() {
                       marginTop: 8,
                     }}
                   >
-                    <Text style={{ flex: 1, color: "#333" }}>{m.name}</Text>
+                    <Text style={{ flex: 1, color: colors.text }}>{m.name}</Text>
                     <TextInput
                       style={{
                         flex: 1,
                         borderWidth: 1,
-                        borderColor: "#ccc",
+                        borderColor: colors.inputBorder,
                         borderRadius: 12,
                         padding: 10,
-                        backgroundColor: "#f9f9f9",
+                        backgroundColor: colors.inputBackground,
+                        color: colors.text,
                       }}
-                      placeholderTextColor="#888"
+                      placeholderTextColor={colors.placeholder}
                       keyboardType="numeric"
                       value={splitPercentages[m.name]?.toString()}
                       onChangeText={(v) => updateSplit(m.name, v)}
                     />
-                    <Text style={{ marginLeft: 6, color: "#333" }}>%</Text>
+                    <Text style={{ marginLeft: 6, color: colors.text }}>%</Text>
                   </View>
                 ))}
-
-                {/* Buttons */}
-                <View style={{ flexDirection: "row", marginTop: 24 }}>
-                  <TouchableOpacity
-                    style={{
-                      flex: 1,
-                      padding: 16,
-                      borderRadius: 12,
-                      backgroundColor: "#ccc",
-                      alignItems: "center",
-                    }}
-                    onPress={() => {
-                      setModalVisible(false);
-                      setSelectedExpenseGroupId(group.id);
-                      setCategoryManuallySet(false);
-                    }}
-                  >
-                    <Text style={{ fontWeight: "600", color: "#333" }}>
-                      Cancel
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={{
-                      flex: 1,
-                      padding: 16,
-                      borderRadius: 12,
-                      backgroundColor: "#1779ff",
-                      alignItems: "center",
-                      marginLeft: 16,
-                      shadowColor: "#1779ff",
-                      shadowOpacity: 0.3,
-                      shadowRadius: 6,
-                      elevation: 3,
-                    }}
-                    onPress={addExpense}
-                  >
-                    <Text style={{ color: "#fff", fontWeight: "600" }}>
-                      Add
-                    </Text>
-                  </TouchableOpacity>
-                </View>
               </ScrollView>
+
+              {/* Buttons — fixed outside the ScrollView so they're always
+                  reachable without scrolling */}
+              <View style={{ flexDirection: "row", marginTop: 16 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: colors.chipBg,
+                    alignItems: "center",
+                  }}
+                  onPress={() => {
+                    setModalVisible(false);
+                    setSelectedExpenseGroupId(group.id);
+                    setCategoryManuallySet(false);
+                    setRememberTitle(false);
+                  }}
+                >
+                  <Text style={{ fontWeight: "600", color: colors.text }}>
+                    Cancel
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: colors.primary,
+                    alignItems: "center",
+                    marginLeft: 16,
+                    shadowColor: colors.primary,
+                    shadowOpacity: 0.3,
+                    shadowRadius: 6,
+                    elevation: 3,
+                  }}
+                  onPress={addExpense}
+                >
+                  <Text style={{ color: "#fff", fontWeight: "600" }}>
+                    Add
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </Modal>
@@ -1146,14 +1344,14 @@ export default function GroupHistory() {
           <View
             style={{
               flex: 1,
-              backgroundColor: "rgba(0,0,0,0.4)",
+              backgroundColor: colors.overlay,
               justifyContent: "center",
             }}
           >
             <View
               style={{
                 margin: 20,
-                backgroundColor: "#fff",
+                backgroundColor: colors.card,
                 borderRadius: 16,
                 padding: 20,
                 maxHeight: "80%",
@@ -1163,38 +1361,39 @@ export default function GroupHistory() {
                 elevation: 5,
               }}
             >
-              <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-                <Text
-                  style={{
-                    fontSize: 22,
-                    fontWeight: "700",
-                    marginBottom: 20,
-                    color: "#222",
-                  }}
-                >
-                  Add Settlement
-                </Text>
+              <Text
+                style={{
+                  fontSize: 22,
+                  fontWeight: "700",
+                  marginBottom: 20,
+                  color: colors.text,
+                }}
+              >
+                Add Settlement
+              </Text>
 
+              <ScrollView contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
                 {/* From */}
                 <Text
-                  style={{ fontWeight: "600", color: "#333", marginBottom: 6 }}
+                  style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}
                 >
                   From
                 </Text>
                 <View
                   style={{
                     borderWidth: 1,
-                    borderColor: "#ccc",
+                    borderColor: colors.inputBorder,
                     borderRadius: 12,
                     marginBottom: 12,
                     overflow: "hidden",
-                    backgroundColor: "#f9f9f9",
+                    backgroundColor: colors.inputBackground,
                   }}
                 >
                   <Picker
                     selectedValue={fromMember}
                     onValueChange={setFromMember}
-                    style={{ color: "#222" }}
+                    dropdownIconColor={colors.text}
+                    style={{ color: colors.text }}
                   >
                     <Picker.Item label="Select Member" value="" />
                     {group.members.map((m) => (
@@ -1205,24 +1404,25 @@ export default function GroupHistory() {
 
                 {/* To */}
                 <Text
-                  style={{ fontWeight: "600", color: "#333", marginBottom: 6 }}
+                  style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}
                 >
                   To
                 </Text>
                 <View
                   style={{
                     borderWidth: 1,
-                    borderColor: "#ccc",
+                    borderColor: colors.inputBorder,
                     borderRadius: 12,
                     marginBottom: 12,
                     overflow: "hidden",
-                    backgroundColor: "#f9f9f9",
+                    backgroundColor: colors.inputBackground,
                   }}
                 >
                   <Picker
                     selectedValue={toMember}
                     onValueChange={setToMember}
-                    style={{ color: "#222" }}
+                    dropdownIconColor={colors.text}
+                    style={{ color: colors.text }}
                   >
                     <Picker.Item label="Select Member" value="" />
                     {group.members.map((m) => (
@@ -1233,65 +1433,66 @@ export default function GroupHistory() {
 
                 {/* Amount */}
                 <Text
-                  style={{ fontWeight: "600", color: "#333", marginBottom: 6 }}
+                  style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}
                 >
                   Amount
                 </Text>
                 <TextInput
                   style={{
                     borderWidth: 1,
-                    borderColor: "#ccc",
+                    borderColor: colors.inputBorder,
                     borderRadius: 12,
                     padding: 14,
                     marginBottom: 20,
-                    backgroundColor: "#f9f9f9",
+                    backgroundColor: colors.inputBackground,
+                    color: colors.text,
                   }}
-                  placeholderTextColor="#888"
+                  placeholderTextColor={colors.placeholder}
                   placeholder="Amount"
                   keyboardType="numeric"
                   value={settleAmount}
                   onChangeText={setSettleAmount}
                 />
-
-                {/* Buttons */}
-                <View style={{ flexDirection: "row", marginTop: 10 }}>
-                  <TouchableOpacity
-                    style={{
-                      flex: 1,
-                      padding: 16,
-                      borderRadius: 12,
-                      backgroundColor: "#ccc",
-                      alignItems: "center",
-                      marginRight: 8,
-                    }}
-                    onPress={() => setSettleModalVisible(false)}
-                  >
-                    <Text style={{ fontWeight: "600", color: "#333" }}>
-                      Cancel
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={{
-                      flex: 1,
-                      padding: 16,
-                      borderRadius: 12,
-                      backgroundColor: "#1779ff",
-                      alignItems: "center",
-                      marginLeft: 8,
-                      shadowColor: "#1779ff",
-                      shadowOpacity: 0.3,
-                      shadowRadius: 6,
-                      elevation: 3,
-                    }}
-                    onPress={addSettlement}
-                  >
-                    <Text style={{ color: "#fff", fontWeight: "600" }}>
-                      Add
-                    </Text>
-                  </TouchableOpacity>
-                </View>
               </ScrollView>
+
+              {/* Buttons — fixed outside the ScrollView */}
+              <View style={{ flexDirection: "row", marginTop: 10 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: colors.chipBg,
+                    alignItems: "center",
+                    marginRight: 8,
+                  }}
+                  onPress={() => setSettleModalVisible(false)}
+                >
+                  <Text style={{ fontWeight: "600", color: colors.text }}>
+                    Cancel
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: colors.primary,
+                    alignItems: "center",
+                    marginLeft: 8,
+                    shadowColor: colors.primary,
+                    shadowOpacity: 0.3,
+                    shadowRadius: 6,
+                    elevation: 3,
+                  }}
+                  onPress={addSettlement}
+                >
+                  <Text style={{ color: "#fff", fontWeight: "600" }}>
+                    Add
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </Modal>
@@ -1301,7 +1502,7 @@ export default function GroupHistory() {
           <View
             style={{
               flex: 1,
-              backgroundColor: "rgba(0,0,0,0.5)",
+              backgroundColor: colors.overlay,
               justifyContent: "center",
               alignItems: "center",
             }}
@@ -1309,7 +1510,7 @@ export default function GroupHistory() {
             <View
               style={{
                 width: "92%",
-                backgroundColor: "#fff",
+                backgroundColor: colors.card,
                 borderRadius: 20,
                 padding: 20,
                 maxHeight: "85%",
@@ -1319,18 +1520,22 @@ export default function GroupHistory() {
                 elevation: 8,
               }}
             >
-              <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-                <Text
-                  style={{
-                    fontSize: 22,
-                    fontWeight: "700",
-                    marginBottom: 20,
-                    color: "#222",
-                  }}
-                >
-                  Add Member
-                </Text>
+              <Text
+                style={{
+                  fontSize: 22,
+                  fontWeight: "700",
+                  marginBottom: 20,
+                  color: colors.text,
+                }}
+              >
+                Add Member
+              </Text>
 
+              <ScrollView
+                ref={addMemberScrollRef}
+                contentContainerStyle={{ paddingBottom: 8 }}
+                keyboardShouldPersistTaps="handled"
+              >
                 <SelectedUserChips
                   users={selectedNewMembers}
                   setUsers={setSelectedNewMembers}
@@ -1342,46 +1547,48 @@ export default function GroupHistory() {
                   results={memberSearchResults}
                   selectedUsers={selectedNewMembers}
                   setSelectedUsers={setSelectedNewMembers}
+                  scrollViewRef={addMemberScrollRef}
                 />
-
-                <View style={{ flexDirection: "row", marginTop: 20 }}>
-                  <TouchableOpacity
-                    style={{
-                      flex: 1,
-                      padding: 16,
-                      borderRadius: 12,
-                      backgroundColor: "#ccc",
-                      alignItems: "center",
-                      marginRight: 8,
-                    }}
-                    onPress={() => {
-                      setAddMemberModalVisible(false);
-                      setSelectedNewMembers([]);
-                      setMemberSearchText("");
-                    }}
-                  >
-                    <Text style={{ fontWeight: "600", color: "#333" }}>
-                      Cancel
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={{
-                      flex: 1,
-                      padding: 16,
-                      borderRadius: 12,
-                      backgroundColor: "#1779ff",
-                      alignItems: "center",
-                      marginLeft: 8,
-                    }}
-                    onPress={addMembers}
-                  >
-                    <Text style={{ color: "#fff", fontWeight: "600" }}>
-                      Add
-                    </Text>
-                  </TouchableOpacity>
-                </View>
               </ScrollView>
+
+              {/* Buttons — fixed outside the ScrollView */}
+              <View style={{ flexDirection: "row", marginTop: 20 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: colors.chipBg,
+                    alignItems: "center",
+                    marginRight: 8,
+                  }}
+                  onPress={() => {
+                    setAddMemberModalVisible(false);
+                    setSelectedNewMembers([]);
+                    setMemberSearchText("");
+                  }}
+                >
+                  <Text style={{ fontWeight: "600", color: colors.text }}>
+                    Cancel
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: colors.primary,
+                    alignItems: "center",
+                    marginLeft: 8,
+                  }}
+                  onPress={addMembers}
+                >
+                  <Text style={{ color: "#fff", fontWeight: "600" }}>
+                    Add
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </Modal>

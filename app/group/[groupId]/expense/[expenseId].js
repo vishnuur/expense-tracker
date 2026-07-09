@@ -1,8 +1,9 @@
 import CoinDropLoader from "@/components/CoinDropLoader";
+import { useAppTheme } from "@/contexts/AppThemeContext";
 import { loadGroups } from "@/hooks/storage/groupStorage";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, runTransaction } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -13,7 +14,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { categories } from "../../../../constants/categories";
+import { categories as DEFAULT_CATEGORIES } from "../../../../constants/categories";
 import { auth, db } from "../../../../firebaseConfig";
 import { sendPushNotification } from "../../../../utils/pushNotifications";
 
@@ -28,6 +29,7 @@ const AVATAR_COLORS = [
 export default function ExpenseDetails() {
   const { groupId, expenseId } = useLocalSearchParams();
   const router = useRouter();
+  const { colors } = useAppTheme();
   const [group, setGroup] = useState(null);
   const [expense, setExpense] = useState(null);
 
@@ -56,13 +58,26 @@ export default function ExpenseDetails() {
         text: "Delete",
         style: "destructive",
         onPress: async () => {
-          const updatedExpenses = group.expenses.filter(
-            (e) => e.id !== expense.id
-          );
-          await updateDoc(doc(db, "groups", group.id), {
-            expenses: updatedExpenses,
-          });
-          router.back();
+          try {
+            // Transaction instead of a full-array overwrite so a
+            // concurrent edit/add elsewhere in the group isn't clobbered.
+            await runTransaction(db, async (tx) => {
+              const ref = doc(db, "groups", group.id);
+              const snap = await tx.get(ref);
+              const data = snap.data() || {};
+              const updated = (data.expenses || []).filter(
+                (e) => e.id !== expense.id
+              );
+              tx.update(ref, { expenses: updated });
+            });
+            router.back();
+          } catch (err) {
+            console.log("Failed to delete expense", err);
+            Alert.alert(
+              "Something went wrong",
+              "Couldn't delete the expense. Please check your connection and try again."
+            );
+          }
         },
       },
     ]);
@@ -105,7 +120,9 @@ export default function ExpenseDetails() {
   const isLoaded = Boolean(expense && group);
 
   const categoryObj = isLoaded
-    ? categories.find((c) => c.id === expense.category) || {
+    ? (group.categories || DEFAULT_CATEGORIES).find(
+        (c) => c.id === expense.category
+      ) || {
         name: "General",
         icon: "albums",
         bg: "#EEF0F4",
@@ -151,7 +168,7 @@ export default function ExpenseDetails() {
 
   return (
     <SafeAreaView
-      style={{ flex: 1, backgroundColor: "#f5f5f5" }}
+      style={{ flex: 1, backgroundColor: colors.background }}
       edges={["top", "bottom"]}
     >
       {/* Custom header */}
@@ -166,11 +183,11 @@ export default function ExpenseDetails() {
         }}
       >
         <TouchableOpacity onPress={() => router.back()} style={{ padding: 4 }}>
-          <Ionicons name="arrow-back" size={24} color="#222" />
+          <Ionicons name="arrow-back" size={24} color={colors.text} />
         </TouchableOpacity>
         {isLoaded ? (
           <TouchableOpacity onPress={deleteThisExpense} style={{ padding: 4 }}>
-            <Ionicons name="ellipsis-vertical" size={20} color="#222" />
+            <Ionicons name="ellipsis-vertical" size={20} color={colors.text} />
           </TouchableOpacity>
         ) : (
           <View style={{ width: 28 }} />
@@ -206,7 +223,7 @@ export default function ExpenseDetails() {
             />
           </View>
 
-          <Text style={{ fontSize: 28, fontWeight: "800", color: "#1a1a1a" }}>
+          <Text style={{ fontSize: 28, fontWeight: "800", color: colors.text }}>
             {expense.name}
           </Text>
 
@@ -240,7 +257,7 @@ export default function ExpenseDetails() {
           <View
             style={{
               flexDirection: "row",
-              backgroundColor: "#fff",
+              backgroundColor: colors.card,
               borderRadius: 16,
               padding: 16,
               shadowColor: "#000",
@@ -256,25 +273,25 @@ export default function ExpenseDetails() {
                   width: 40,
                   height: 40,
                   borderRadius: 20,
-                  backgroundColor: "#E3F5E9",
+                  backgroundColor: colors.successBg,
                   justifyContent: "center",
                   alignItems: "center",
                   marginBottom: 8,
                 }}
               >
                 <Text
-                  style={{ color: "#2e7d32", fontWeight: "800", fontSize: 16 }}
+                  style={{ color: colors.success, fontWeight: "800", fontSize: 16 }}
                 >
                   ₹
                 </Text>
               </View>
-              <Text style={{ color: "#8e8e93", fontSize: 12 }}>Amount</Text>
-              <Text style={{ fontWeight: "700", color: "#222", marginTop: 2 }}>
+              <Text style={{ color: colors.subtext, fontSize: 12 }}>Amount</Text>
+              <Text style={{ fontWeight: "700", color: colors.text, marginTop: 2 }}>
                 ₹{expense.amount.toFixed(2)}
               </Text>
             </View>
 
-            <View style={{ width: 1, backgroundColor: "#eee" }} />
+            <View style={{ width: 1, backgroundColor: colors.divider }} />
 
             <View style={{ flex: 1, alignItems: "center" }}>
               <View
@@ -282,24 +299,24 @@ export default function ExpenseDetails() {
                   width: 40,
                   height: 40,
                   borderRadius: 20,
-                  backgroundColor: "#E3ECFB",
+                  backgroundColor: colors.primaryTint,
                   justifyContent: "center",
                   alignItems: "center",
                   marginBottom: 8,
                 }}
               >
-                <Ionicons name="person" size={18} color="#1779ff" />
+                <Ionicons name="person" size={18} color={colors.primary} />
               </View>
-              <Text style={{ color: "#8e8e93", fontSize: 12 }}>Paid by</Text>
+              <Text style={{ color: colors.subtext, fontSize: 12 }}>Paid by</Text>
               <Text
-                style={{ fontWeight: "700", color: "#222", marginTop: 2 }}
+                style={{ fontWeight: "700", color: colors.text, marginTop: 2 }}
                 numberOfLines={1}
               >
                 {expense.paidBy}
               </Text>
             </View>
 
-            <View style={{ width: 1, backgroundColor: "#eee" }} />
+            <View style={{ width: 1, backgroundColor: colors.divider }} />
 
             <View style={{ flex: 1, alignItems: "center" }}>
               <View
@@ -315,11 +332,11 @@ export default function ExpenseDetails() {
               >
                 <Ionicons name="calendar" size={18} color="#8e44ad" />
               </View>
-              <Text style={{ color: "#8e8e93", fontSize: 12 }}>Date & Time</Text>
+              <Text style={{ color: colors.subtext, fontSize: 12 }}>Date & Time</Text>
               <Text
                 style={{
                   fontWeight: "700",
-                  color: "#222",
+                  color: colors.text,
                   marginTop: 2,
                   fontSize: 12,
                   textAlign: "center",
@@ -346,10 +363,10 @@ export default function ExpenseDetails() {
               alignItems: "center",
               backgroundColor:
                 bannerType === "paid"
-                  ? "#E9F7EF"
+                  ? colors.successBg
                   : bannerType === "owe"
-                  ? "#FDEAEA"
-                  : "#EEF0F4",
+                  ? colors.dangerBg
+                  : colors.chipBg,
               borderRadius: 16,
               padding: 16,
               marginBottom: 20,
@@ -362,10 +379,10 @@ export default function ExpenseDetails() {
                 borderRadius: 18,
                 backgroundColor:
                   bannerType === "paid"
-                    ? "#2e7d32"
+                    ? colors.success
                     : bannerType === "owe"
-                    ? "#e53935"
-                    : "#9ca3af",
+                    ? colors.danger
+                    : colors.subtext,
                 justifyContent: "center",
                 alignItems: "center",
                 marginRight: 12,
@@ -384,14 +401,14 @@ export default function ExpenseDetails() {
               />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={{ fontWeight: "700", color: "#222", fontSize: 15 }}>
+              <Text style={{ fontWeight: "700", color: colors.text, fontSize: 15 }}>
                 {bannerType === "paid"
                   ? "You paid"
                   : bannerType === "owe"
                   ? "You owe"
                   : `Paid by ${expense.paidBy}`}
               </Text>
-              <Text style={{ color: "#666", fontSize: 13, marginTop: 2 }}>
+              <Text style={{ color: colors.subtext, fontSize: 13, marginTop: 2 }}>
                 {bannerType === "paid"
                   ? "This expense was paid by you."
                   : bannerType === "owe"
@@ -410,18 +427,18 @@ export default function ExpenseDetails() {
               marginBottom: 12,
             }}
           >
-            <Text style={{ fontSize: 18, fontWeight: "700", color: "#1a1a1a" }}>
+            <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text }}>
               Split Details
             </Text>
             <View
               style={{
-                backgroundColor: "#E3ECFB",
+                backgroundColor: colors.primaryTint,
                 borderRadius: 999,
                 paddingHorizontal: 12,
                 paddingVertical: 4,
               }}
             >
-              <Text style={{ color: "#1779ff", fontWeight: "600", fontSize: 13 }}>
+              <Text style={{ color: colors.primary, fontWeight: "600", fontSize: 13 }}>
                 {participants.length} people
               </Text>
             </View>
@@ -429,7 +446,7 @@ export default function ExpenseDetails() {
 
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: colors.card,
               borderRadius: 16,
               padding: 16,
               shadowColor: "#000",
@@ -470,11 +487,11 @@ export default function ExpenseDetails() {
                       </Text>
                     </View>
                     <View>
-                      <Text style={{ fontWeight: "700", color: "#222" }}>
+                      <Text style={{ fontWeight: "700", color: colors.text }}>
                         {member}
                         {member === currentUserName ? " (You)" : ""}
                       </Text>
-                      <Text style={{ color: "#8e8e93", fontSize: 12 }}>
+                      <Text style={{ color: colors.subtext, fontSize: 12 }}>
                         {percent}%
                       </Text>
                     </View>
@@ -483,14 +500,14 @@ export default function ExpenseDetails() {
                   <View style={{ alignItems: "flex-end" }}>
                     <Text
                       style={{
-                        color: paid ? "#2e7d32" : "#e53935",
+                        color: paid ? colors.success : colors.danger,
                         fontWeight: "700",
                         fontSize: 13,
                       }}
                     >
                       {paid ? "paid" : "owes"}
                     </Text>
-                    <Text style={{ color: "#222", marginTop: 2 }}>
+                    <Text style={{ color: colors.text, marginTop: 2 }}>
                       ₹{((expense.amount * percent) / 100).toFixed(2)}
                     </Text>
                   </View>
@@ -505,7 +522,7 @@ export default function ExpenseDetails() {
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                backgroundColor: "#EEF2FF",
+                backgroundColor: colors.primaryTint,
                 borderRadius: 16,
                 padding: 18,
                 marginBottom: 16,
@@ -516,26 +533,26 @@ export default function ExpenseDetails() {
                   width: 48,
                   height: 48,
                   borderRadius: 24,
-                  backgroundColor: "rgba(23,121,255,0.12)",
+                  backgroundColor: colors.card,
                   justifyContent: "center",
                   alignItems: "center",
                   marginRight: 14,
                 }}
               >
-                <Ionicons name="wallet" size={22} color="#1779ff" />
+                <Ionicons name="wallet" size={22} color={colors.primary} />
               </View>
 
               <View style={{ flex: 1 }}>
                 {iOwe ? (
                   <>
                     <Text
-                      style={{ color: "#e53935", fontWeight: "700", fontSize: 15 }}
+                      style={{ color: colors.danger, fontWeight: "700", fontSize: 15 }}
                     >
                       You owe {iOwe.member}
                     </Text>
                     <Text
                       style={{
-                        color: "#e53935",
+                        color: colors.danger,
                         fontWeight: "800",
                         fontSize: 26,
                         marginTop: 2,
@@ -547,13 +564,13 @@ export default function ExpenseDetails() {
                 ) : owedToMe.length === 1 ? (
                   <>
                     <Text
-                      style={{ color: "#2e7d32", fontWeight: "700", fontSize: 15 }}
+                      style={{ color: colors.success, fontWeight: "700", fontSize: 15 }}
                     >
                       {owedToMe[0].member} owes you
                     </Text>
                     <Text
                       style={{
-                        color: "#2e7d32",
+                        color: colors.success,
                         fontWeight: "800",
                         fontSize: 26,
                         marginTop: 2,
@@ -567,7 +584,7 @@ export default function ExpenseDetails() {
                     <Text
                       key={o.member}
                       style={{
-                        color: "#2e7d32",
+                        color: colors.success,
                         fontWeight: "600",
                         fontSize: 15,
                         marginTop: i > 0 ? 6 : 0,
@@ -591,7 +608,7 @@ export default function ExpenseDetails() {
                 flexDirection: "row",
                 justifyContent: "center",
                 alignItems: "center",
-                backgroundColor: "#1779ff",
+                backgroundColor: colors.primary,
                 borderRadius: 16,
                 padding: 18,
               }}

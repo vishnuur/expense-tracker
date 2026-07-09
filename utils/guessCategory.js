@@ -1,21 +1,15 @@
-// Maps expense-title keywords to a category id, so the Add Expense modal
-// can pre-select a sensible category (still fully editable by the user).
-// Extend this list to teach it more merchant names — no other code needs
-// to change.
-const CATEGORY_KEYWORDS = [
-  { categoryId: "5", keywords: ["swiggy", "zomato"] }, // Ordering In
-  { categoryId: "2", keywords: ["market", "mart", "zepto", "instamart", "blinkit"] }, // Grocery
-  { categoryId: "4", keywords: ["hotel", "resto", "restaurant"] }, // Outing
-  { categoryId: "6", keywords: ["amazon", "flipkart"] }, // Home expense
-];
-
-export function guessCategoryFromTitle(title) {
-  if (!title) return null;
+// Suggests a category id for an expense title by scanning each of the
+// group's own categories for a keyword contained in the title (first match
+// in list order wins). Keywords are per-category and per-group (see
+// utils/groupCategories.ts) rather than a single hardcoded global list, so
+// this needs the caller's current category list passed in.
+export function guessCategoryFromTitle(title, categories) {
+  if (!title || !categories?.length) return null;
   const lower = title.toLowerCase();
 
-  for (const { categoryId, keywords } of CATEGORY_KEYWORDS) {
-    if (keywords.some((keyword) => lower.includes(keyword))) {
-      return categoryId;
+  for (const category of categories) {
+    if ((category.keywords || []).some((keyword) => lower.includes(keyword.toLowerCase()))) {
+      return category.id;
     }
   }
 

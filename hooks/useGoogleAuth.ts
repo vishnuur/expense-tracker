@@ -10,7 +10,7 @@ WebBrowser.maybeCompleteAuthSession();
 export default function useGoogleAuth() {
   const [request, response, promptAsync] = Google.useAuthRequest({
     androidClientId:
-      "868487904052-0qqr78vr207o2kiakf046eupuf5stqrg.apps.googleusercontent.com",
+      "868487904052-mre0jq32h4rrvge8nth505trrittmit6.apps.googleusercontent.com",
     webClientId:
       "868487904052-o8c3nh1jjke0p3o5in7h2dulfob8ch5a.apps.googleusercontent.com",
   });

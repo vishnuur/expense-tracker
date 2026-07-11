@@ -1,5 +1,6 @@
 import CoinDropLoader from "@/components/CoinDropLoader";
 import { buildAddExpenseRoute, getFirstAvailableGroupId } from "@/sms/ExpenseNavigation";
+import { markNotificationClicked } from "@/sms/NotificationStore";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect } from "react";
 
@@ -13,14 +14,17 @@ import { useEffect } from "react";
 // null`) has resolved, so it's safe to resolve "first available group"
 // immediately without the auth-readiness race the old approach had.
 export default function SmsExpenseRedirect() {
-  const { title, amount } = useLocalSearchParams<{
+  const { title, amount, notificationId } = useLocalSearchParams<{
     title?: string;
     amount?: string;
+    notificationId?: string;
   }>();
   const router = useRouter();
 
   useEffect(() => {
-    console.log("[sms-expense] mounted, params:", JSON.stringify({ title, amount }));
+    console.log("[sms-expense] mounted, params:", JSON.stringify({ title, amount, notificationId }));
+    if (notificationId) markNotificationClicked(String(notificationId));
+
     const redirect = async () => {
       const groupId = await getFirstAvailableGroupId();
       console.log("[sms-expense] groupId:", groupId);
@@ -29,6 +33,7 @@ export default function SmsExpenseRedirect() {
         const route = buildAddExpenseRoute(groupId, {
           title: title ? String(title) : "",
           amount: amount ? Number(amount) : 0,
+          notificationId: notificationId ? String(notificationId) : undefined,
         });
         console.log("[sms-expense] replacing with:", route);
         router.replace(route as any);

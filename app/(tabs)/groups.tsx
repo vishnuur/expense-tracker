@@ -1,4 +1,5 @@
 import CreateGroupModal from "@/components/groups/CreateGroupModal";
+import EmptyGroupsState from "@/components/groups/EmptyGroupsState";
 import GroupCard from "@/components/groups/GroupCard";
 import { useAppTheme } from "@/contexts/AppThemeContext";
 import { useGroups } from "@/hooks/useGroups";
@@ -18,7 +19,7 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { useEffect, useMemo, useState } from "react";
-import { Alert, FlatList, Text, TouchableOpacity, View } from "react-native";
+import { Alert, FlatList, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { CATEGORY_COLOR_PRESETS } from "../../constants/categoryIcons";
 import { auth, db } from "../../firebaseConfig";
@@ -175,12 +176,16 @@ export default function GroupsScreen() {
 
   return (
     <SafeAreaView style={styles.screen} edges={["top"]}>
-      <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>Your Groups</Text>
-      </View>
+      {sortedGroups.length > 0 && (
+        <View style={styles.headerRow}>
+          <Text style={styles.headerTitle}>Your Groups</Text>
+        </View>
+      )}
 
       {sortedGroups.length === 0 ? (
-        <Text style={styles.emptyText}>No groups yet. Tap +</Text>
+        <ScrollView showsVerticalScrollIndicator={false}>
+          <EmptyGroupsState onCreatePress={() => setModalVisible(true)} />
+        </ScrollView>
       ) : (
         <FlatList
           data={sortedGroups}

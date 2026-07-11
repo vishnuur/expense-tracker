@@ -20,6 +20,28 @@ import {
 } from "react-native";
 import { auth } from "../../firebaseConfig";
 
+// Firebase's raw error messages ("Firebase: Error (auth/invalid-credential).")
+// aren't fit to show a user — map the codes we actually expect here to
+// plain-language copy, falling back to a generic message for anything else.
+function getAuthErrorMessage(e: any): string {
+  switch (e?.code) {
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Incorrect email or password. Please try again.";
+    case "auth/invalid-email":
+      return "That email address doesn't look right.";
+    case "auth/user-disabled":
+      return "This account has been disabled. Contact support for help.";
+    case "auth/too-many-requests":
+      return "Too many attempts. Please wait a moment and try again.";
+    case "auth/network-request-failed":
+      return "Network error. Check your internet connection and try again.";
+    default:
+      return "Something went wrong. Please try again.";
+  }
+}
+
 export default function Login() {
   const { promptAsync } = useGoogleAuth();
   const [email, setEmail] = useState("");
@@ -43,7 +65,18 @@ export default function Login() {
       setError("");
       await signInWithEmailAndPassword(auth, email, password);
     } catch (e: any) {
-      setError(e.message);
+      setError(getAuthErrorMessage(e));
+    }
+  };
+
+  const googleLogin = async () => {
+    try {
+      setError("");
+      await promptAsync();
+    } catch (e: any) {
+      if (e?.code !== "SIGN_IN_CANCELLED" && e?.code !== "-5") {
+        setError(e.message || "Google sign-in failed");
+      }
     }
   };
 
@@ -179,7 +212,7 @@ export default function Login() {
 
         {/* GOOGLE BUTTON */}
         <TouchableOpacity
-          onPress={() => promptAsync()}
+          onPress={googleLogin}
           style={{
             borderWidth: 1,
             borderColor: COLORS.border,

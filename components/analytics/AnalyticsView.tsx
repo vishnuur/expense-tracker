@@ -1,7 +1,8 @@
 import { Picker } from "@react-native-picker/picker";
 import { useMemo, useState } from "react";
-import { Dimensions, ScrollView, Text, View } from "react-native";
+import { Dimensions, Image, ScrollView, Text, View } from "react-native";
 import { BarChart, PieChart } from "react-native-chart-kit";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppTheme } from "../../contexts/AppThemeContext";
 
 const screenWidth = Dimensions.get("window").width;
@@ -114,19 +115,64 @@ export default function AnalyticsView({
   const roundedData = categoryData.map((c) => Math.round(c.amount));
 
   return (
-    <ScrollView
-      contentContainerStyle={{
-        padding: 20,
-        backgroundColor: colors.background,
-        flexGrow: 1,
-      }}
+    <SafeAreaView
+      style={{ flex: 1, backgroundColor: colors.background }}
+      edges={["top"]}
     >
-      <Text style={{ fontSize: 22, fontWeight: "700", marginBottom: 16, color: colors.text }}>
+      <ScrollView
+        contentContainerStyle={{
+          padding: 20,
+          backgroundColor: colors.background,
+          flexGrow: 1,
+        }}
+      >
+      <Text
+        style={{
+          fontSize: 22,
+          fontWeight: "700",
+          marginBottom: 16,
+          color: colors.text,
+        }}
+      >
         {title}
       </Text>
 
+      {expenses.length === 0 ? (
+        <View style={{ alignItems: "center", paddingTop: 40 }}>
+          <Image
+            source={require("../../assets/images/empty-groups.png")}
+            style={{ width: 160, height: 160 }}
+            resizeMode="contain"
+          />
+          <Text
+            style={{
+              fontSize: 20,
+              fontWeight: "800",
+              color: colors.text,
+              marginTop: 8,
+            }}
+          >
+            No data yet
+          </Text>
+          <Text
+            style={{
+              fontSize: 14,
+              color: colors.subtext,
+              textAlign: "center",
+              lineHeight: 20,
+              marginTop: 8,
+              paddingHorizontal: 20,
+            }}
+          >
+            Add an expense to a group to start seeing spending analytics here.
+          </Text>
+        </View>
+      ) : (
+        <>
       {/* Month Filter */}
-      <Text style={{ fontWeight: "600", color: colors.text }}>Select Month</Text>
+      <Text style={{ fontWeight: "600", color: colors.text }}>
+        Select Month
+      </Text>
       <View
         style={{
           borderWidth: 1,
@@ -161,20 +207,7 @@ export default function AnalyticsView({
         Total Expenditure:{" "}
         <Text style={{ fontWeight: "700" }}>₹{totalExpenditure}</Text>
       </Text>
-      <Picker
-        selectedValue={chartType}
-        onValueChange={(val) => setChartType(val)}
-        dropdownIconColor={colors.text}
-        style={{
-          color: colors.text,
-          backgroundColor: colors.chipBg,
-          borderRadius: 8,
-          marginBottom: 16,
-        }}
-      >
-        <Picker.Item label="Pie Chart" value="pie" />
-        <Picker.Item label="Bar Chart" value="bar" />
-      </Picker>
+
       {/* Pie Chart */}
       {categoryData.length > 0 ? (
         chartType === "pie" ? (
@@ -218,12 +251,12 @@ export default function AnalyticsView({
               color: () => colors.primary,
               labelColor: () => colors.text,
               barPercentage: 0.5,
-            }}
-            formatYLabel={(yValue: any) => {
-              const num = parseFloat(yValue);
-              if (num >= 100000) return `${(num / 100000).toFixed(1)}L`;
-              if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
-              return Math.round(num).toString();
+              formatYLabel: (yValue: string) => {
+                const num = parseFloat(yValue);
+                if (num >= 100000) return `${(num / 100000).toFixed(1)}L`;
+                if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+                return Math.round(num).toString();
+              },
             }}
             style={{
               borderRadius: 8,
@@ -271,11 +304,15 @@ export default function AnalyticsView({
                     marginRight: 10,
                   }}
                 />
-                <Text style={{ fontSize: 15, color: colors.text }}>{c.name}</Text>
+                <Text style={{ fontSize: 15, color: colors.text }}>
+                  {c.name}
+                </Text>
               </View>
 
               {/* Right: amount */}
-              <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>
+              <Text
+                style={{ fontSize: 15, fontWeight: "600", color: colors.text }}
+              >
                 ₹{Math.round(c.amount)}
               </Text>
             </View>
@@ -359,19 +396,7 @@ export default function AnalyticsView({
 
       {comparisonData ? (
         <BarChart
-          data={{
-            labels: comparisonData.map((c: any) => c.category),
-            datasets: [
-              {
-                data: comparisonData.map((c: any) => c.month1Amount),
-                color: () => "#0088FE",
-              },
-              {
-                data: comparisonData.map((c: any) => c.month2Amount),
-                color: () => "#FF8042",
-              },
-            ],
-          }}
+          data={comparisonData}
           width={screenWidth - 40}
           height={220}
           yAxisLabel="₹"
@@ -387,8 +412,13 @@ export default function AnalyticsView({
           verticalLabelRotation={30}
         />
       ) : (
-        <Text style={{ color: colors.subtext }}>Select two months to compare</Text>
+        <Text style={{ color: colors.subtext }}>
+          Select two months to compare
+        </Text>
       )}
-    </ScrollView>
+        </>
+      )}
+      </ScrollView>
+    </SafeAreaView>
   );
 }

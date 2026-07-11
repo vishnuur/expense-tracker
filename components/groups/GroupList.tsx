@@ -1,6 +1,7 @@
 import { useAppTheme } from "@/contexts/AppThemeContext";
 import { useState } from "react";
-import { Dimensions, FlatList, Text, View } from "react-native";
+import { Dimensions, FlatList, View } from "react-native";
+import EmptyGroupsState from "./EmptyGroupsState";
 import GroupCard from "./GroupCard";
 
 const SIDE_PADDING = 16;
@@ -14,16 +15,13 @@ export default function GroupList({
   onDelete,
   onUndoDelete,
   onConfirmDelete,
+  onCreatePress,
 }: any) {
   const { colors } = useAppTheme();
   const [activeIndex, setActiveIndex] = useState(0);
 
   if (!groups.length) {
-    return (
-      <Text style={{ textAlign: "center", marginTop: 50, color: colors.subtext }}>
-        No groups yet. Tap +
-      </Text>
-    );
+    return <EmptyGroupsState onCreatePress={onCreatePress} />;
   }
 
   return (

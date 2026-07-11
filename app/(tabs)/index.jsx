@@ -9,6 +9,7 @@ import {
   undoGroupDeletion,
 } from "@/utils/groupDeletion";
 import { Ionicons } from "@expo/vector-icons";
+import { useFocusEffect } from "@react-navigation/native";
 import { useRouter } from "expo-router";
 import {
   collection,
@@ -17,7 +18,7 @@ import {
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Image,
@@ -30,6 +31,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { categories } from "../../constants/categories";
 import { CATEGORY_COLOR_PRESETS } from "../../constants/categoryIcons";
 import { auth, db } from "../../firebaseConfig";
+import { hasUnseenNotifications } from "../../sms/NotificationStore";
 import createHomeStyles from "./homeStyle";
 
 const getGreeting = () => {
@@ -74,6 +76,15 @@ export default function HomeScreen() {
   const [searchResults, setSearchResults] = useState([]);
   const [newGroupIcon, setNewGroupIcon] = useState(null); // null = no custom icon
   const [newGroupPalette, setNewGroupPalette] = useState(CATEGORY_COLOR_PRESETS[0]);
+  const [hasUnseen, setHasUnseen] = useState(false);
+
+  // Re-checked every time this screen comes into focus (e.g. returning from
+  // the notification list, which is what actually clears the "unseen" flag).
+  useFocusEffect(
+    useCallback(() => {
+      hasUnseenNotifications().then(setHasUnseen);
+    }, [])
+  );
 
   /* ---------------- LOAD CURRENT USER'S NAME ---------------- */
   useEffect(() => {
@@ -305,11 +316,6 @@ export default function HomeScreen() {
     (max, e) => Math.max(max, Number(e.amount)),
     0
   );
-  const biggestExpenseObj = biggestExpense
-    ? topGroupCategories.find((c) => c.id === biggestExpense.category) ||
-      topGroupCategories[0]
-    : topGroupCategories[0];
-
   const biggestPercentChange =
     biggestExpense && biggestLastMonthAmount > 0
       ? ((Number(biggestExpense.amount) - biggestLastMonthAmount) /
@@ -321,20 +327,23 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.screen} edges={["top"]}>
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        style={{ marginHorizontal: -12 }}
-        contentContainerStyle={{ paddingHorizontal: 12 }}
-      >
-        {/* Header */}
-        <View style={styles.headerRow}>
-          <View>
-            <Text style={styles.headerTitle}>Expense Tracker</Text>
-            <Text style={styles.headerGreeting}>
-              {getGreeting()}
-              {myName ? `, ${myName}` : ""} 👋
-            </Text>
-          </View>
+      {/* Header — fixed above the scroll area, not part of it */}
+      <View style={styles.headerRow}>
+        <View>
+          <Text style={styles.headerTitle}>Expense Tracker</Text>
+          <Text style={styles.headerGreeting}>
+            {getGreeting()}
+            {myName ? `, ${myName}` : ""} 👋
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <TouchableOpacity
+            onPress={() => router.push("/notifications")}
+            style={[styles.logoutBtn, { marginRight: 8 }]}
+          >
+            <Ionicons name="notifications-outline" size={26} color={colors.primary} />
+            {hasUnseen && <View style={styles.notificationDot} />}
+          </TouchableOpacity>
           <TouchableOpacity
             onPress={() => router.push("/account")}
             style={styles.logoutBtn}
@@ -342,11 +351,20 @@ export default function HomeScreen() {
             <Ionicons name="person-circle-outline" size={28} color={colors.primary} />
           </TouchableOpacity>
         </View>
+      </View>
 
-        {/* Your Groups */}
-        <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionTitle}>Your Groups</Text>
-        </View>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        style={{ marginHorizontal: -12 }}
+        contentContainerStyle={{ paddingHorizontal: 12 }}
+      >
+        {/* Your Groups — heading is skipped when empty since the empty
+            state below already introduces itself ("No groups yet"). */}
+        {sortedGroups.length > 0 && (
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Your Groups</Text>
+          </View>
+        )}
 
         <GroupList
           groups={sortedGroups}
@@ -354,6 +372,7 @@ export default function HomeScreen() {
           onDelete={confirmDeleteGroup}
           onUndoDelete={handleUndoDelete}
           onConfirmDelete={handleConfirmDelete}
+          onCreatePress={() => setModalVisible(true)}
         />
 
         {/* Quick Summary */}
@@ -391,16 +410,14 @@ export default function HomeScreen() {
                   <View
                     style={[
                       styles.summaryIconCircle,
-                      { backgroundColor: biggestExpenseObj.bg },
+                      { backgroundColor: colors.dangerBg },
                     ]}
                   >
-                    <Ionicons
-                      name={biggestExpenseObj.icon}
-                      size={18}
-                      color={biggestExpenseObj.color}
-                    />
+                    <Ionicons name="trophy" size={18} color={colors.danger} />
                   </View>
-                  <Text style={styles.summaryLabel}>Biggest Expense</Text>
+                  <Text style={styles.summaryLabel}>
+                    Biggest Expense: {biggestExpense.name}
+                  </Text>
                   <Text style={styles.summaryValue}>
                     ₹{Number(biggestExpense.amount).toFixed(0)}
                   </Text>

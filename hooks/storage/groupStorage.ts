@@ -6,7 +6,7 @@ import { auth, db } from "../../firebaseConfig";
  * Firestore = source of truth
  * AsyncStorage = offline cache only
  */
-export const loadGroups = async () => {
+export const loadGroups = async (): Promise<any[]> => {
   const user = auth.currentUser;
   if (!user) return [];
 

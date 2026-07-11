@@ -10,24 +10,28 @@ const AVATAR_COLORS = [
   { bg: "#FCE4EC", color: "#d81b60" },
 ];
 
-export default function GroupMembers({
-  members,
-  currentUid,
-  balances,
-  onAddMember,
-}) {
+const MAX_STACK_AVATARS = 4;
+
+// Compact summary row — tapping it navigates to the full Members page
+// (app/group/[groupId]/members.js), which is where remove/settle-up/leave
+// live now.
+export default function GroupMembers({ members, onPress }) {
   const { colors } = useAppTheme();
 
+  const stackMembers = members.slice(0, MAX_STACK_AVATARS);
+  const overflowCount = members.length - stackMembers.length;
+
   return (
-    <View
+    <TouchableOpacity
+      onPress={onPress}
       style={{
         marginTop: 12,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
         backgroundColor: colors.card,
         borderRadius: 16,
         padding: 14,
-        flexDirection: "row",
-        flexWrap: "wrap",
-        alignItems: "center",
         shadowColor: "#000",
         shadowOpacity: 0.05,
         shadowRadius: 8,
@@ -35,81 +39,58 @@ export default function GroupMembers({
         elevation: 3,
       }}
     >
-      {members.map((m, i) => {
-        const isMe = m.uid === currentUid;
-        const amt = balances?.[m.name] || 0;
-        const palette = AVATAR_COLORS[i % AVATAR_COLORS.length];
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Ionicons name="people-outline" size={18} color={colors.text} style={{ marginRight: 8 }} />
+        <Text style={{ fontWeight: "700", color: colors.text, marginRight: 4 }}>
+          Members ({members.length})
+        </Text>
+        <Ionicons name="chevron-forward" size={16} color={colors.subtext} />
+      </View>
 
-        let badge = null;
-        if (isMe) {
-          badge = { text: "You", bg: colors.primaryTint, color: colors.primary };
-        } else if (amt < -0.005) {
-          badge = { text: "Owes you", bg: colors.successBg, color: colors.success };
-        } else if (amt > 0.005) {
-          badge = { text: "You owe", bg: colors.dangerBg, color: colors.danger };
-        }
-
-        return (
-          <View
-            key={m.uid}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              marginRight: 16,
-              marginBottom: 8,
-            }}
-          >
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        {stackMembers.map((m, i) => {
+          const palette = AVATAR_COLORS[i % AVATAR_COLORS.length];
+          return (
             <View
+              key={m.uid}
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
+                width: 32,
+                height: 32,
+                borderRadius: 16,
                 backgroundColor: palette.bg,
                 justifyContent: "center",
                 alignItems: "center",
-                marginRight: 8,
+                marginLeft: i === 0 ? 0 : -10,
+                borderWidth: 2,
+                borderColor: colors.card,
               }}
             >
-              <Text style={{ color: palette.color, fontWeight: "700" }}>
+              <Text style={{ color: palette.color, fontWeight: "700", fontSize: 13 }}>
                 {m.name?.[0]?.toUpperCase()}
               </Text>
             </View>
-            <Text style={{ fontWeight: "600", color: colors.text, marginRight: 6 }}>
-              {m.name}
+          );
+        })}
+        {overflowCount > 0 && (
+          <View
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 16,
+              backgroundColor: colors.chipBg,
+              justifyContent: "center",
+              alignItems: "center",
+              marginLeft: -10,
+              borderWidth: 2,
+              borderColor: colors.card,
+            }}
+          >
+            <Text style={{ color: colors.text, fontWeight: "700", fontSize: 12 }}>
+              +{overflowCount}
             </Text>
-            {badge && (
-              <View
-                style={{
-                  backgroundColor: badge.bg,
-                  borderRadius: 10,
-                  paddingHorizontal: 8,
-                  paddingVertical: 2,
-                }}
-              >
-                <Text
-                  style={{ color: badge.color, fontSize: 12, fontWeight: "600" }}
-                >
-                  {badge.text}
-                </Text>
-              </View>
-            )}
           </View>
-        );
-      })}
-
-      <TouchableOpacity
-        onPress={onAddMember}
-        style={{
-          width: 36,
-          height: 36,
-          borderRadius: 18,
-          backgroundColor: colors.chipBg,
-          justifyContent: "center",
-          alignItems: "center",
-        }}
-      >
-        <Ionicons name="add" size={20} color={colors.primary} />
-      </TouchableOpacity>
-    </View>
+        )}
+      </View>
+    </TouchableOpacity>
   );
 }

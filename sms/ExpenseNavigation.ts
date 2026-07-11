@@ -4,6 +4,7 @@ import { auth, db } from "../firebaseConfig";
 export type AddExpenseNavigationParams = {
   title: string;
   amount: number;
+  notificationId?: string;
 };
 
 // Finds the current user's first available group (whatever order Firestore
@@ -33,6 +34,7 @@ export function buildAddExpenseRoute(
     openAddExpense: "1",
     prefillTitle: params.title,
     prefillAmount: String(params.amount),
+    ...(params.notificationId ? { notificationId: params.notificationId } : {}),
   });
   return `/group/${groupId}?${search.toString()}`;
 }

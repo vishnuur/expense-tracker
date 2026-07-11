@@ -245,7 +245,11 @@ export default function GroupCategorySettings() {
               {editingId ? "Edit Category" : "Add Category"}
             </Text>
 
-            <ScrollView contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+            <ScrollView
+              contentContainerStyle={{ paddingBottom: 8 }}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
               <TextInput
                 placeholder="Category name"
                 placeholderTextColor={colors.placeholder}

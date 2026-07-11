@@ -29,8 +29,11 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from "react-native";
+import ConfettiCannon from "react-native-confetti-cannon";
 import { FAB, Provider } from "react-native-paper";
+import { SafeAreaView } from "react-native-safe-area-context";
 import uuid from "react-native-uuid";
 import { categories as DEFAULT_CATEGORIES } from "../../../constants/categories";
 import { auth, db } from "../../../firebaseConfig";
@@ -39,6 +42,7 @@ import { confirmGroupDeletionForMe, undoGroupDeletion } from "../../../utils/gro
 import { guessCategoryFromTitle } from "../../../utils/guessCategory";
 import { notifyOtherMembers } from "../../../utils/notifyMembers";
 import GroupMembers from "../../GroupMembersAccordian";
+import { markNotificationExpenseAdded } from "../../../sms/NotificationStore";
 
 // Defaults the Add Expense modal's "Paid By" to whichever member is the
 // logged-in user, falling back to the first member if they're not found
@@ -57,6 +61,7 @@ export default function GroupHistory() {
   const { colors } = useAppTheme();
   const [group, setGroup] = useState(null);
   const [modalVisible, setModalVisible] = useState(false);
+  const [transactionTab, setTransactionTab] = useState("expense"); // "expense" | "settlement"
 
   // Categories are per-group (see settings.js); groups created before this
   // feature existed (or that haven't opened Settings yet) have no
@@ -80,6 +85,9 @@ export default function GroupHistory() {
   const [settleAmount, setSettleAmount] = useState("");
   const [fabOpen, setFabOpen] = useState(false);
   const [addExpenseModalVisible, setAddExpenseModalVisible] = useState(false);
+  const [showConfetti, setShowConfetti] = useState(false);
+  const [balancesExpanded, setBalancesExpanded] = useState(false);
+  const { width: windowWidth } = useWindowDimensions();
 
   // All of the user's groups (not just this one) so the Add Expense modal's
   // Group dropdown can target a different group than the one you're viewing
@@ -87,6 +95,8 @@ export default function GroupHistory() {
   const [allGroups, setAllGroups] = useState([]);
   const [selectedExpenseGroupId, setSelectedExpenseGroupId] = useState(null);
   const hasPrefilledFromNotification = useRef(false);
+  const hasOpenedAddMemberFromParam = useRef(false);
+  const hasOpenedSettleFromParam = useRef(false);
 
   // Add member modal state
   const [addMemberModalVisible, setAddMemberModalVisible] = useState(false);
@@ -134,43 +144,11 @@ export default function GroupHistory() {
 
   useEffect(() => {
     if (group) {
-      navigation.setOptions({
-        title: group.title,
-        headerShown: true,
-        headerTitle: () => (
-          <View style={{ flexDirection: "row", alignItems: "center" }}>
-            {group.icon && (
-              <View
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 14,
-                  backgroundColor: group.icon.bg,
-                  justifyContent: "center",
-                  alignItems: "center",
-                  marginRight: 8,
-                }}
-              >
-                <Ionicons name={group.icon.name} size={15} color={group.icon.color} />
-              </View>
-            )}
-            <Text
-              style={{ fontSize: 18, fontWeight: "700", color: colors.text }}
-              numberOfLines={1}
-            >
-              {group.title}
-            </Text>
-          </View>
-        ),
-        headerRight: () => (
-          <TouchableOpacity
-            onPress={() => router.push(`/group/${groupId}/settings`)}
-            style={{ padding: 8 }}
-          >
-            <Ionicons name="settings-outline" size={22} color={colors.text} />
-          </TouchableOpacity>
-        ),
-      });
+      // Native header is disabled (see headerShown: false below) in favor of
+      // a custom header rendered inside our own SafeAreaView — the native
+      // header doesn't reserve space for the status bar under Android
+      // edge-to-edge, so it drew flush against it.
+      navigation.setOptions({ headerShown: false });
       if (group.members.length > 0) setPaidBy(defaultPayerName(group.members));
       // default split equally
       const defaultSplit = {};
@@ -218,9 +196,51 @@ export default function GroupHistory() {
 
     hasPrefilledFromNotification.current = true;
     if (params.prefillTitle) setExpenseName(String(params.prefillTitle));
-    if (params.prefillAmount) setExpenseAmount(String(params.prefillAmount));
+    if (params.prefillAmount) {
+      setExpenseAmount(String(params.prefillAmount));
+      // Kept in sync so switching to the Settlement tab doesn't lose the
+      // amount parsed from the message.
+      setSettleAmount(String(params.prefillAmount));
+    }
+    setFromMember(currentUserName || "");
+    setTransactionTab("expense");
     setModalVisible(true);
   }, [group, params.openAddExpense, params.prefillTitle, params.prefillAmount]);
+
+  // Auto-open the Add Member modal when arriving here from the Members page
+  // (app/group/[groupId]/members.js) — that page has no modal state of its
+  // own, so it hands off via a query param instead of duplicating this UI.
+  useEffect(() => {
+    if (hasOpenedAddMemberFromParam.current) return;
+    if (!group || params.openAddMember !== "1") return;
+
+    hasOpenedAddMemberFromParam.current = true;
+    setAddMemberModalVisible(true);
+  }, [group, params.openAddMember]);
+
+  // Auto-open + prefill the Settle Up modal when arriving here from the
+  // Members page's per-member "Settle Up" action. Direction follows the
+  // same sign convention as getSimplifiedBalances: a positive balance for
+  // that member means the current user owes them.
+  useEffect(() => {
+    if (hasOpenedSettleFromParam.current) return;
+    if (!group || !params.settleWith) return;
+
+    hasOpenedSettleFromParam.current = true;
+    const targetName = String(params.settleWith);
+    const amt = calculateBalances()[targetName] || 0;
+
+    if (amt > 0.005) {
+      setFromMember(currentUserName || "");
+      setToMember(targetName);
+      setSettleAmount(amt.toFixed(2));
+    } else if (amt < -0.005) {
+      setFromMember(targetName);
+      setToMember(currentUserName || "");
+      setSettleAmount((-amt).toFixed(2));
+    }
+    setSettleModalVisible(true);
+  }, [group, params.settleWith]);
 
   // Suggest a category from the expense title (e.g. "Swiggy" -> Ordering In)
   // as the user types or when a title arrives prefilled from a notification.
@@ -332,6 +352,25 @@ export default function GroupHistory() {
     return () => unsub();
   }, [groupId]);
 
+  // Shared by both a successful save and Cancel — the modal used to leave
+  // stale expenseName/expenseAmount/etc. behind on Cancel, only clearing
+  // them after a successful Add.
+  const resetExpenseModal = () => {
+    setExpenseName("");
+    setExpenseAmount("");
+    setExpenseCategory(categories[0]?.id);
+    setPaidBy(defaultPayerName(group.members));
+    const defaultSplit = {};
+    group.members.forEach(
+      (m) => (defaultSplit[m.name] = 100 / group.members.length)
+    );
+    setSplitPercentages(defaultSplit);
+    setEditingExpenseId(null);
+    setSelectedExpenseGroupId(group.id);
+    setCategoryManuallySet(false);
+    setRememberTitle(false);
+  };
+
   const addExpense = async () => {
     if (!expenseName.trim() || !expenseAmount || isNaN(expenseAmount)) {
       Alert.alert("Invalid input", "Please enter a valid name and amount.");
@@ -406,6 +445,17 @@ export default function GroupHistory() {
             (err) => console.log("Failed to remember keyword", err)
           );
         }
+
+        // Tag the SMS-detected notification (if this expense came from one)
+        // as already added, so re-tapping it from the notification list
+        // triggers the "already added" confirmation instead of silently
+        // duplicating it.
+        if (params.notificationId) {
+          markNotificationExpenseAdded(
+            String(params.notificationId),
+            targetGroupId
+          ).catch((err) => console.log("Failed to mark notification added", err));
+        }
       }
     } catch (err) {
       console.log("Failed to save expense", err);
@@ -416,20 +466,7 @@ export default function GroupHistory() {
       return;
     }
 
-    // reset modal
-    setExpenseName("");
-    setExpenseAmount("");
-    setExpenseCategory(categories[0]?.id);
-    setPaidBy(defaultPayerName(group.members));
-    const defaultSplit = {};
-    group.members.forEach(
-      (m) => (defaultSplit[m.name] = 100 / group.members.length)
-    );
-    setSplitPercentages(defaultSplit);
-    setEditingExpenseId(null);
-    setSelectedExpenseGroupId(group.id);
-    setCategoryManuallySet(false);
-    setRememberTitle(false);
+    resetExpenseModal();
     setModalVisible(false);
   };
 
@@ -461,8 +498,10 @@ export default function GroupHistory() {
         settlements: arrayUnion(newSettlement),
       });
 
+      // Only the two people involved in the settlement need to know —
+      // unlike a new expense, it doesn't change anyone else's balance.
       notifyOtherMembers(
-        group.members,
+        group.members.filter((m) => m.name === fromMember || m.name === toMember),
         "Settlement recorded",
         `${fromMember} settled ₹${newSettlement.amount.toFixed(2)} with ${toMember} in ${group.title}`,
         { groupId: group.id, type: "settlement" }
@@ -476,15 +515,21 @@ export default function GroupHistory() {
       return;
     }
 
-    // reset modal
+    // reset modal — shared by the standalone Settle Up modal and the
+    // Settlement tab of the unified Add Transaction modal, so close both.
     setFromMember("");
     setToMember("");
     setSettleAmount("");
     setSettleModalVisible(false);
+    setModalVisible(false);
+    setTransactionTab("expense");
+    setShowConfetti(true);
   };
 
-  // update split percentage for member
+  // update split percentage for member — caps input at 2 decimal places by
+  // simply ignoring keystrokes that would exceed it.
   const updateSplit = (memberName, value) => {
+    if (!/^\d*\.?\d{0,2}$/.test(value)) return;
     const updated = { ...splitPercentages, [memberName]: Number(value) };
     setSplitPercentages(updated);
   };
@@ -501,13 +546,19 @@ export default function GroupHistory() {
     const balances = {};
     group?.members?.forEach((m) => (balances[m.name] = 0));
 
-    // Step 2: Apply all expenses
+    // Step 2: Apply all expenses. A member added to the group after an
+    // expense was recorded has no entry in that expense's `split` map —
+    // default to 0 rather than letting `amount * undefined` produce NaN,
+    // which would otherwise poison that member's balance for good (NaN
+    // propagates through every later +=/-=, and NaN > 0 is always false,
+    // so it also silently flips "you owe them" into "they owe you").
     group.expenses.forEach((exp) => {
       const { amount, paidBy, split } = exp;
       group.members.forEach((m) => {
         if (m.name !== paidBy) {
-          balances[m.name] -= (amount * split[m.name]) / 100;
-          balances[paidBy] += (amount * split[m.name]) / 100;
+          const pct = Number(split?.[m.name]) || 0;
+          balances[m.name] -= (amount * pct) / 100;
+          balances[paidBy] += (amount * pct) / 100;
         }
       });
     });
@@ -543,6 +594,19 @@ export default function GroupHistory() {
   };
 
   const selectedCategoryObj = categories.find((c) => c.id === expenseCategory);
+  const splitSum = Object.values(splitPercentages).reduce(
+    (a, b) => a + Number(b),
+    0
+  );
+  const fieldIconBoxStyle = {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: colors.primaryTint,
+    justifyContent: "center",
+    alignItems: "center",
+    marginRight: 10,
+  };
 
   const getSimplifiedBalances = () => {
     const balances = calculateBalances();
@@ -555,13 +619,14 @@ export default function GroupHistory() {
 
       if (amt > 0) {
         // member is a net lender overall, so you owe them
-        results.push({ label: `You owe ${member}`, amount: amt, type: "owe" });
+        results.push({ label: `You owe ${member}`, amount: amt, type: "owe", member });
       } else {
         // member is a net borrower overall, so they owe you
         results.push({
           label: `${member} owes you`,
           amount: Math.abs(amt),
           type: "lent",
+          member,
         });
       }
     });
@@ -578,14 +643,78 @@ export default function GroupHistory() {
   const netType = simplifiedBalances.length === 0 ? null : allSameType ? simplifiedBalances[0].type : "mixed";
   const balanceCardBg =
     netType === "owe" ? colors.dangerBg : netType === "lent" ? colors.successBg : colors.card;
-  const balanceAccentColor =
-    netType === "owe" ? colors.danger : netType === "lent" ? colors.success : colors.subtext;
 
-  const rawBalances = calculateBalances();
+  const oweEntries = simplifiedBalances.filter((b) => b.type === "owe");
+  const lentEntries = simplifiedBalances.filter((b) => b.type === "lent");
+  const totalYouOwe = oweEntries.reduce((sum, b) => sum + b.amount, 0);
+  const totalYoureOwed = lentEntries.reduce((sum, b) => sum + b.amount, 0);
+  const netBalance = totalYoureOwed - totalYouOwe;
+
+  const openSettleUp = () => {
+    setFromMember(currentUserName || "");
+    if (oweEntries.length === 1) {
+      setToMember(oweEntries[0].member);
+      setSettleAmount(oweEntries[0].amount.toFixed(2));
+    }
+    setSettleModalVisible(true);
+  };
 
   return (
     <Provider>
-      <View style={{ flex: 1, padding: 16, backgroundColor: colors.background }}>
+      <SafeAreaView
+        style={{ flex: 1, backgroundColor: colors.background }}
+        edges={["top"]}
+      >
+        {/* Custom header — replaces the native stack header (see
+            headerShown: false above) */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+            paddingTop: 12,
+            paddingBottom: 4,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+            <TouchableOpacity
+              onPress={() => router.back()}
+              style={{ padding: 4, marginRight: 8 }}
+            >
+              <Ionicons name="arrow-back" size={24} color={colors.text} />
+            </TouchableOpacity>
+            {group.icon && (
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 14,
+                  backgroundColor: group.icon.bg,
+                  justifyContent: "center",
+                  alignItems: "center",
+                  marginRight: 8,
+                }}
+              >
+                <Ionicons name={group.icon.name} size={15} color={group.icon.color} />
+              </View>
+            )}
+            <Text
+              style={{ fontSize: 18, fontWeight: "700", color: colors.text, flexShrink: 1 }}
+              numberOfLines={1}
+            >
+              {group.title}
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={() => router.push(`/group/${groupId}/settings`)}
+            style={{ padding: 8 }}
+          >
+            <Ionicons name="settings-outline" size={22} color={colors.text} />
+          </TouchableOpacity>
+        </View>
+
+      <View style={{ flex: 1, padding: 16 }}>
         {/* Pending deletion banner — shown to every member except the one
             who deleted it (they're auto-confirmed, see utils/groupDeletion.ts) */}
         {group.pendingDeletion &&
@@ -641,96 +770,151 @@ export default function GroupHistory() {
           )}
 
         {/* Members */}
-        <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text }}>
-          Members
-        </Text>
         <GroupMembers
           members={group.members}
-          currentUid={auth.currentUser?.uid}
-          balances={rawBalances}
-          onAddMember={() => setAddMemberModalVisible(true)}
+          onPress={() => router.push(`/group/${groupId}/members`)}
         />
 
-        {/* Balances */}
-        <View
-          style={{
-            marginTop: 16,
-            padding: 20,
-            backgroundColor: balanceCardBg,
-            borderRadius: 20,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <View style={{ flex: 1 }}>
-            <Text
-              style={{
-                color: colors.subtext,
-                fontSize: 13,
-                fontWeight: "600",
-                marginBottom: 8,
-              }}
-            >
-              Balances
-            </Text>
-            {simplifiedBalances.length === 0 ? (
-              <Text style={{ color: colors.text, fontSize: 16, fontWeight: "600" }}>
-                All settled up
-              </Text>
-            ) : simplifiedBalances.length === 1 ? (
-              <>
-                <Text
-                  style={{
-                    color: simplifiedBalances[0].type === "owe" ? colors.danger : colors.success,
-                    fontWeight: "700",
-                    fontSize: 16,
-                  }}
-                >
-                  {simplifiedBalances[0].label}
-                </Text>
-                <Text
-                  style={{
-                    color: simplifiedBalances[0].type === "owe" ? colors.danger : colors.success,
-                    fontWeight: "800",
-                    fontSize: 32,
-                    marginTop: 4,
-                  }}
-                >
-                  ₹{simplifiedBalances[0].amount.toFixed(2)}
-                </Text>
-              </>
-            ) : (
-              simplifiedBalances.map((b, idx) => (
-                <Text
-                  key={idx}
-                  style={{
-                    color: b.type === "owe" ? colors.danger : colors.success,
-                    marginBottom: idx < simplifiedBalances.length - 1 ? 6 : 0,
-                    fontWeight: "600",
-                    fontSize: 15,
-                  }}
-                >
-                  {b.label} ₹{b.amount.toFixed(2)}
-                </Text>
-              ))
-            )}
-          </View>
-
-          <View
+        {/* Balances overview */}
+        <View style={{ marginTop: 16 }}>
+          <TouchableOpacity
+            onPress={() => setBalancesExpanded(!balancesExpanded)}
             style={{
-              width: 64,
-              height: 64,
-              borderRadius: 32,
-              backgroundColor: colors.card,
-              justifyContent: "center",
+              flexDirection: "row",
+              justifyContent: "space-between",
               alignItems: "center",
-              marginLeft: 12,
+              marginBottom: 10,
             }}
           >
-            <Ionicons name="wallet" size={30} color={balanceAccentColor} />
+            <Text style={{ fontSize: 16, fontWeight: "700", color: colors.text }}>
+              Balances overview
+            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <Text style={{ color: colors.primary, fontWeight: "600", fontSize: 13 }}>
+                View details
+              </Text>
+              <Ionicons
+                name={balancesExpanded ? "chevron-up" : "chevron-forward"}
+                size={16}
+                color={colors.primary}
+                style={{ marginLeft: 2 }}
+              />
+            </View>
+          </TouchableOpacity>
+
+          <View style={{ flexDirection: "row" }}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: colors.dangerBg,
+                borderRadius: 16,
+                padding: 14,
+                marginRight: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                <Text style={{ color: colors.subtext, fontSize: 12, fontWeight: "600" }}>
+                  You owe
+                </Text>
+                <Ionicons name="trending-up" size={14} color={colors.danger} />
+              </View>
+              <Text style={{ color: colors.danger, fontWeight: "800", fontSize: 18, marginTop: 6 }}>
+                ₹{totalYouOwe.toFixed(2)}
+              </Text>
+            </View>
+
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: colors.successBg,
+                borderRadius: 16,
+                padding: 14,
+                marginRight: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                <Text style={{ color: colors.subtext, fontSize: 12, fontWeight: "600" }}>
+                  You&rsquo;re owed
+                </Text>
+                <Ionicons name="trending-down" size={14} color={colors.success} />
+              </View>
+              <Text style={{ color: colors.success, fontWeight: "800", fontSize: 18, marginTop: 6 }}>
+                ₹{totalYoureOwed.toFixed(2)}
+              </Text>
+            </View>
+
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: colors.primaryTint,
+                borderRadius: 16,
+                padding: 14,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                <Text style={{ color: colors.subtext, fontSize: 12, fontWeight: "600" }}>
+                  Net balance
+                </Text>
+                <Ionicons name="wallet" size={14} color={colors.primary} />
+              </View>
+              <Text style={{ color: colors.primary, fontWeight: "800", fontSize: 18, marginTop: 6 }}>
+                {netBalance < 0 ? "-" : ""}₹{Math.abs(netBalance).toFixed(2)}
+              </Text>
+            </View>
           </View>
+
+          {balancesExpanded && (
+            <View
+              style={{
+                marginTop: 10,
+                padding: 16,
+                backgroundColor: balanceCardBg,
+                borderRadius: 16,
+              }}
+            >
+              {simplifiedBalances.length === 0 ? (
+                <Text style={{ color: colors.text, fontSize: 15, fontWeight: "600" }}>
+                  All settled up
+                </Text>
+              ) : (
+                simplifiedBalances.map((b, idx) => (
+                  <Text
+                    key={idx}
+                    style={{
+                      color: b.type === "owe" ? colors.danger : colors.success,
+                      marginBottom: idx < simplifiedBalances.length - 1 ? 6 : 0,
+                      fontWeight: "600",
+                      fontSize: 15,
+                    }}
+                  >
+                    {b.label} ₹{b.amount.toFixed(2)}
+                  </Text>
+                ))
+              )}
+            </View>
+          )}
         </View>
+
+        {/* Settle Up — shown to every member, not just whoever currently
+            owes someone; openSettleUp still prefills From/To/Amount when
+            there's exactly one person the current user owes. */}
+        <TouchableOpacity
+          onPress={openSettleUp}
+          style={{
+            marginTop: 12,
+            padding: 14,
+            borderRadius: 14,
+            backgroundColor: colors.success,
+            alignItems: "center",
+            flexDirection: "row",
+            justifyContent: "center",
+          }}
+        >
+          <Ionicons name="checkmark-done" size={18} color="#fff" style={{ marginRight: 8 }} />
+          <Text style={{ color: "#fff", fontWeight: "700", fontSize: 15 }}>
+            Settle Up
+          </Text>
+        </TouchableOpacity>
 
         {/* Month Selector */}
         <View
@@ -1004,7 +1188,8 @@ export default function GroupHistory() {
           />
         )}
 
-        {/* Floating Add Expense Button */}
+        {/* Floating Add Expense Button — Settle Up isn't a separate action
+            here anymore, it's the Settlement tab inside the same modal. */}
         <FAB.Group
           open={fabOpen}
           icon={fabOpen ? "close" : "plus"}
@@ -1012,7 +1197,11 @@ export default function GroupHistory() {
             {
               icon: "cash-plus",
               label: "Add Expense",
-              onPress: () => setModalVisible(true),
+              onPress: () => {
+                setTransactionTab("expense");
+                setFromMember(currentUserName || "");
+                setModalVisible(true);
+              },
             },
             ...(filteredExpenses.length > 0
               ? [
@@ -1020,11 +1209,6 @@ export default function GroupHistory() {
                     icon: "chart-bar",
                     label: "Analytics",
                     onPress: () => router.push(`/analytics?groupId=${groupId}`),
-                  },
-                  {
-                    icon: "currency-usd",
-                    label: "Settle Up",
-                    onPress: () => setSettleModalVisible(true),
                   },
                 ]
               : []),
@@ -1034,7 +1218,11 @@ export default function GroupHistory() {
           visible
         />
 
-        {/* Add Expense Modal */}
+        {/* Add Transaction Modal — unifies the old Add Expense modal with a
+            Settlement tab, replacing the FAB's separate "Settle Up" action.
+            The standalone Settle Up button (below Balances) and the Members
+            page's per-member Settle Up action intentionally still use the
+            older, separate Add Settlement modal below. */}
         <Modal visible={modalVisible} animationType="slide" transparent>
           <View
             style={{
@@ -1060,14 +1248,240 @@ export default function GroupHistory() {
                 style={{
                   fontSize: 22,
                   fontWeight: "700",
-                  marginBottom: 20,
+                  marginBottom: editingExpenseId ? 20 : 12,
                   color: colors.text,
                 }}
               >
-                Add Expense
+                {editingExpenseId ? "Edit Expense" : "Add Transaction"}
               </Text>
 
-              <ScrollView contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+              {!editingExpenseId && (
+                <>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      backgroundColor: colors.chipBg,
+                      borderRadius: 12,
+                      padding: 4,
+                      marginBottom: 10,
+                    }}
+                  >
+                    <TouchableOpacity
+                      onPress={() => setTransactionTab("expense")}
+                      style={{
+                        flex: 1,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        backgroundColor:
+                          transactionTab === "expense" ? colors.card : "transparent",
+                        borderWidth: transactionTab === "expense" ? 1 : 0,
+                        borderColor: colors.primary,
+                      }}
+                    >
+                      <Ionicons
+                        name="wallet"
+                        size={16}
+                        color={transactionTab === "expense" ? colors.primary : colors.subtext}
+                        style={{ marginRight: 6 }}
+                      />
+                      <Text
+                        style={{
+                          fontWeight: "700",
+                          color: transactionTab === "expense" ? colors.primary : colors.subtext,
+                        }}
+                      >
+                        Expense
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => setTransactionTab("settlement")}
+                      style={{
+                        flex: 1,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        marginLeft: 4,
+                        backgroundColor:
+                          transactionTab === "settlement" ? colors.card : "transparent",
+                        borderWidth: transactionTab === "settlement" ? 1 : 0,
+                        borderColor: colors.primary,
+                      }}
+                    >
+                      <Ionicons
+                        name="swap-horizontal"
+                        size={16}
+                        color={transactionTab === "settlement" ? colors.primary : colors.subtext}
+                        style={{ marginRight: 6 }}
+                      />
+                      <Text
+                        style={{
+                          fontWeight: "700",
+                          color: transactionTab === "settlement" ? colors.primary : colors.subtext,
+                        }}
+                      >
+                        Settlement
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text style={{ color: colors.subtext, fontSize: 13, marginBottom: 16 }}>
+                    {transactionTab === "expense"
+                      ? "Add a new expense that will be split with your group."
+                      : "Record a payment made between two members to settle a balance."}
+                  </Text>
+                </>
+              )}
+
+              {transactionTab === "settlement" && !editingExpenseId ? (
+                <>
+                  <ScrollView
+                contentContainerStyle={{ paddingBottom: 8 }}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
+                    {/* From */}
+                    <Text style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}>
+                      From
+                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 12 }}>
+                      <View style={fieldIconBoxStyle}>
+                        <Ionicons name="person-outline" size={18} color={colors.primary} />
+                      </View>
+                      <View
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: colors.inputBorder,
+                          borderRadius: 12,
+                          overflow: "hidden",
+                          backgroundColor: colors.inputBackground,
+                        }}
+                      >
+                        <Picker
+                          selectedValue={fromMember}
+                          onValueChange={setFromMember}
+                          dropdownIconColor={colors.text}
+                          style={{ color: colors.text }}
+                        >
+                          <Picker.Item label="Select Member" value="" />
+                          {group.members.map((m) => (
+                            <Picker.Item key={m.id} label={m.name} value={m.name} />
+                          ))}
+                        </Picker>
+                      </View>
+                    </View>
+
+                    {/* To */}
+                    <Text style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}>
+                      To
+                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 12 }}>
+                      <View style={fieldIconBoxStyle}>
+                        <Ionicons name="person-outline" size={18} color={colors.primary} />
+                      </View>
+                      <View
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: colors.inputBorder,
+                          borderRadius: 12,
+                          overflow: "hidden",
+                          backgroundColor: colors.inputBackground,
+                        }}
+                      >
+                        <Picker
+                          selectedValue={toMember}
+                          onValueChange={setToMember}
+                          dropdownIconColor={colors.text}
+                          style={{ color: colors.text }}
+                        >
+                          <Picker.Item label="Select Member" value="" />
+                          {group.members.map((m) => (
+                            <Picker.Item key={m.id} label={m.name} value={m.name} />
+                          ))}
+                        </Picker>
+                      </View>
+                    </View>
+
+                    {/* Amount */}
+                    <Text style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}>
+                      Amount
+                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 20 }}>
+                      <View style={fieldIconBoxStyle}>
+                        <Ionicons name="cash-outline" size={18} color={colors.primary} />
+                      </View>
+                      <TextInput
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: colors.inputBorder,
+                          borderRadius: 12,
+                          padding: 14,
+                          backgroundColor: colors.inputBackground,
+                          color: colors.text,
+                        }}
+                        placeholderTextColor={colors.placeholder}
+                        placeholder="0.00"
+                        keyboardType="numeric"
+                        value={settleAmount}
+                        onChangeText={setSettleAmount}
+                      />
+                    </View>
+                  </ScrollView>
+
+                  <View style={{ flexDirection: "row", marginTop: 16 }}>
+                    <TouchableOpacity
+                      style={{
+                        flex: 1,
+                        padding: 16,
+                        borderRadius: 12,
+                        backgroundColor: colors.chipBg,
+                        alignItems: "center",
+                      }}
+                      onPress={() => {
+                        setFromMember("");
+                        setToMember("");
+                        setSettleAmount("");
+                        setModalVisible(false);
+                        setTransactionTab("expense");
+                      }}
+                    >
+                      <Text style={{ fontWeight: "600", color: colors.text }}>Cancel</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={{
+                        flex: 1,
+                        padding: 16,
+                        borderRadius: 12,
+                        backgroundColor: colors.primary,
+                        alignItems: "center",
+                        marginLeft: 16,
+                        shadowColor: colors.primary,
+                        shadowOpacity: 0.3,
+                        shadowRadius: 6,
+                        elevation: 3,
+                      }}
+                      onPress={addSettlement}
+                    >
+                      <Text style={{ color: "#fff", fontWeight: "600" }}>Add Settlement</Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+              <>
+              <ScrollView
+                contentContainerStyle={{ paddingBottom: 8 }}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
                 {/* Group — only shown for new expenses; editing always
                     stays within the current group */}
                 {!editingExpenseId && (
@@ -1077,64 +1491,85 @@ export default function GroupHistory() {
                     >
                       Group
                     </Text>
-                    <View
-                      style={{
-                        borderWidth: 1,
-                        borderColor: colors.inputBorder,
-                        borderRadius: 12,
-                        marginTop: 8,
-                        overflow: "hidden",
-                        backgroundColor: colors.inputBackground,
-                      }}
-                    >
-                      <Picker
-                        selectedValue={selectedExpenseGroupId}
-                        onValueChange={(v) => setSelectedExpenseGroupId(v)}
-                        dropdownIconColor={colors.text}
-                        style={{ color: colors.text }}
+                    <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8 }}>
+                      <View style={fieldIconBoxStyle}>
+                        <Ionicons name="people-outline" size={18} color={colors.primary} />
+                      </View>
+                      <View
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: colors.inputBorder,
+                          borderRadius: 12,
+                          overflow: "hidden",
+                          backgroundColor: colors.inputBackground,
+                        }}
                       >
-                        {allGroups.map((g) => (
-                          <Picker.Item key={g.id} label={g.title} value={g.id} />
-                        ))}
-                      </Picker>
+                        <Picker
+                          selectedValue={selectedExpenseGroupId}
+                          onValueChange={(v) => setSelectedExpenseGroupId(v)}
+                          dropdownIconColor={colors.text}
+                          style={{ color: colors.text }}
+                        >
+                          {allGroups.map((g) => (
+                            <Picker.Item key={g.id} label={g.title} value={g.id} />
+                          ))}
+                        </Picker>
+                      </View>
                     </View>
                   </>
                 )}
 
                 {/* Expense Name */}
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: colors.inputBorder,
-                    borderRadius: 12,
-                    padding: 14,
-                    marginTop: 12,
-                    backgroundColor: colors.inputBackground,
-                    color: colors.text,
-                  }}
-                  placeholder="Expense Name"
-                  placeholderTextColor={colors.placeholder}
-                  value={expenseName}
-                  onChangeText={setExpenseName}
-                />
+                <Text style={{ fontWeight: "600", color: colors.text, marginTop: 12 }}>
+                  Expense Name
+                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8 }}>
+                  <View style={fieldIconBoxStyle}>
+                    <Ionicons name="pricetag-outline" size={18} color={colors.primary} />
+                  </View>
+                  <TextInput
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: colors.inputBorder,
+                      borderRadius: 12,
+                      padding: 14,
+                      backgroundColor: colors.inputBackground,
+                      color: colors.text,
+                    }}
+                    placeholder="Enter expense name"
+                    placeholderTextColor={colors.placeholder}
+                    value={expenseName}
+                    onChangeText={setExpenseName}
+                  />
+                </View>
 
                 {/* Amount */}
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: colors.inputBorder,
-                    borderRadius: 12,
-                    padding: 14,
-                    marginTop: 12,
-                    backgroundColor: colors.inputBackground,
-                    color: colors.text,
-                  }}
-                  placeholder="Amount"
-                  placeholderTextColor={colors.placeholder}
-                  keyboardType="numeric"
-                  value={expenseAmount}
-                  onChangeText={setExpenseAmount}
-                />
+                <Text style={{ fontWeight: "600", color: colors.text, marginTop: 12 }}>
+                  Amount
+                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8 }}>
+                  <View style={fieldIconBoxStyle}>
+                    <Ionicons name="cash-outline" size={18} color={colors.primary} />
+                  </View>
+                  <TextInput
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: colors.inputBorder,
+                      borderRadius: 12,
+                      padding: 14,
+                      backgroundColor: colors.inputBackground,
+                      color: colors.text,
+                    }}
+                    placeholder="0.00"
+                    placeholderTextColor={colors.placeholder}
+                    keyboardType="numeric"
+                    value={expenseAmount}
+                    onChangeText={setExpenseAmount}
+                  />
+                </View>
 
                 {/* Category */}
                 <View style={{ marginTop: 16 }}>
@@ -1235,26 +1670,31 @@ export default function GroupHistory() {
                 >
                   Paid By
                 </Text>
-                <View
-                  style={{
-                    borderWidth: 1,
-                    borderColor: colors.inputBorder,
-                    borderRadius: 12,
-                    marginTop: 8,
-                    overflow: "hidden",
-                    backgroundColor: colors.inputBackground,
-                  }}
-                >
-                  <Picker
-                    selectedValue={paidBy}
-                    onValueChange={(v) => setPaidBy(v)}
-                    dropdownIconColor={colors.text}
-                    style={{ color: colors.text }}
+                <View style={{ flexDirection: "row", alignItems: "center", marginTop: 8 }}>
+                  <View style={fieldIconBoxStyle}>
+                    <Ionicons name="person-outline" size={18} color={colors.primary} />
+                  </View>
+                  <View
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: colors.inputBorder,
+                      borderRadius: 12,
+                      overflow: "hidden",
+                      backgroundColor: colors.inputBackground,
+                    }}
                   >
-                    {group.members.map((m) => (
-                      <Picker.Item key={m.id} label={m.name} value={m.name} />
-                    ))}
-                  </Picker>
+                    <Picker
+                      selectedValue={paidBy}
+                      onValueChange={(v) => setPaidBy(v)}
+                      dropdownIconColor={colors.text}
+                      style={{ color: colors.text }}
+                    >
+                      {group.members.map((m) => (
+                        <Picker.Item key={m.id} label={m.name} value={m.name} />
+                      ))}
+                    </Picker>
+                  </View>
                 </View>
 
                 {/* Split Percentages */}
@@ -1291,6 +1731,35 @@ export default function GroupHistory() {
                     <Text style={{ marginLeft: 6, color: colors.text }}>%</Text>
                   </View>
                 ))}
+
+                {/* Live running total — the submit-time Alert validation
+                    below still catches it, this is just earlier feedback. */}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    backgroundColor: colors.primaryTint,
+                    borderRadius: 12,
+                    padding: 12,
+                    marginTop: 12,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center" }}>
+                    <Ionicons
+                      name="information-circle-outline"
+                      size={16}
+                      color={colors.primary}
+                      style={{ marginRight: 6 }}
+                    />
+                    <Text style={{ color: colors.primary, fontSize: 13, fontWeight: "600" }}>
+                      Total must equal 100%
+                    </Text>
+                  </View>
+                  <Text style={{ color: colors.primary, fontWeight: "700" }}>
+                    {splitSum.toFixed(0)}%
+                  </Text>
+                </View>
               </ScrollView>
 
               {/* Buttons — fixed outside the ScrollView so they're always
@@ -1305,10 +1774,8 @@ export default function GroupHistory() {
                     alignItems: "center",
                   }}
                   onPress={() => {
+                    resetExpenseModal();
                     setModalVisible(false);
-                    setSelectedExpenseGroupId(group.id);
-                    setCategoryManuallySet(false);
-                    setRememberTitle(false);
                   }}
                 >
                   <Text style={{ fontWeight: "600", color: colors.text }}>
@@ -1332,10 +1799,12 @@ export default function GroupHistory() {
                   onPress={addExpense}
                 >
                   <Text style={{ color: "#fff", fontWeight: "600" }}>
-                    Add
+                    {editingExpenseId ? "Save" : "Add Expense"}
                   </Text>
                 </TouchableOpacity>
               </View>
+              </>
+              )}
             </View>
           </View>
         </Modal>
@@ -1372,7 +1841,11 @@ export default function GroupHistory() {
                 Add Settlement
               </Text>
 
-              <ScrollView contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+              <ScrollView
+                contentContainerStyle={{ paddingBottom: 8 }}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
                 {/* From */}
                 <Text
                   style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}
@@ -1535,6 +2008,7 @@ export default function GroupHistory() {
                 ref={addMemberScrollRef}
                 contentContainerStyle={{ paddingBottom: 8 }}
                 keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
               >
                 <SelectedUserChips
                   users={selectedNewMembers}
@@ -1592,7 +2066,23 @@ export default function GroupHistory() {
             </View>
           </View>
         </Modal>
+
+        {showConfetti && (
+          <View
+            pointerEvents="none"
+            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+          >
+            <ConfettiCannon
+              count={150}
+              origin={{ x: windowWidth / 2, y: 0 }}
+              fadeOut
+              autoStart
+              onAnimationEnd={() => setShowConfetti(false)}
+            />
+          </View>
+        )}
       </View>
+      </SafeAreaView>
     </Provider>
   );
 }

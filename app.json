@@ -23,7 +23,10 @@
       "predictiveBackGestureEnabled": false,
       "package": "com.vishnu.expensetracker",
       "googleServicesFile": "./google-services.json",
-      "permissions": ["RECEIVE_SMS", "READ_SMS"]
+      "permissions": [
+        "RECEIVE_SMS",
+        "READ_SMS"
+      ]
     },
     "web": {
       "output": "static",
@@ -49,9 +52,12 @@
         {
           "icon": "./assets/images/android-icon-foreground.png",
           "color": "#1779ff",
-          "sounds": ["./assets/sounds/reminder.wav"]
+          "sounds": [
+            "./assets/sounds/reminder.wav"
+          ]
         }
-      ]
+      ],
+      "@react-native-google-signin/google-signin"
     ],
     "experiments": {
       "typedRoutes": true,

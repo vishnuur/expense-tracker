@@ -35,6 +35,18 @@ export default function createHomeStyles(colors: AppThemeColors) {
       padding: 4,
     },
 
+    notificationDot: {
+      position: "absolute",
+      top: 2,
+      right: 2,
+      width: 9,
+      height: 9,
+      borderRadius: 5,
+      backgroundColor: colors.danger,
+      borderWidth: 1.5,
+      borderColor: colors.background,
+    },
+
     sectionHeaderRow: {
       flexDirection: "row",
       justifyContent: "space-between",

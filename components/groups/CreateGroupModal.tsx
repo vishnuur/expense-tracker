@@ -71,6 +71,7 @@ export default function CreateGroupModal({
             ref={scrollRef}
             contentContainerStyle={{ paddingBottom: 8 }}
             keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
           >
             {/* Group Title */}
             <TextInput

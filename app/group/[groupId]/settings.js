@@ -211,7 +211,11 @@ export default function GroupSettingsMenu() {
               Edit Group
             </Text>
 
-            <ScrollView contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+            <ScrollView
+              contentContainerStyle={{ paddingBottom: 8 }}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
               <TextInput
                 placeholder="Group name"
                 placeholderTextColor={colors.placeholder}

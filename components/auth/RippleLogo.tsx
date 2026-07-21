@@ -27,7 +27,7 @@ function RippleRing({ delay }: { delay: number }) {
         false
       )
     );
-  }, []);
+  }, [delay, progress]);
 
   const style = useAnimatedStyle(() => ({
     opacity: interpolate(progress.value, [0, 0.15, 1], [0, 0.55, 0]),

@@ -76,7 +76,7 @@ export default function MembersScreen() {
       }
     });
     return () => unsub();
-  }, [groupId]);
+  }, [groupId, router]);
 
   if (!group) return <CoinDropLoader />;
 

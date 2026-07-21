@@ -19,7 +19,15 @@ export async function getFirstAvailableGroupId(): Promise<string | null> {
     query(collection(db, "groups"), where("memberIds", "array-contains", uid))
   );
 
-  return snap.docs[0]?.id ?? null;
+  // Skip groups the user has already confirmed deletion of themselves (see
+  // utils/groupDeletion.ts) — the doc can still exist until every member
+  // confirms, so it would otherwise land the notification flow on a group
+  // that's effectively gone from this user's point of view.
+  const visible = snap.docs.filter(
+    (d) => !d.data()?.pendingDeletion?.confirmedBy?.includes(uid)
+  );
+
+  return visible[0]?.id ?? null;
 }
 
 // Builds the deep-link path that opens the existing per-group screen with

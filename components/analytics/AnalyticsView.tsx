@@ -1,6 +1,7 @@
+import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
-import { useMemo, useState } from "react";
-import { Dimensions, Image, ScrollView, Text, View } from "react-native";
+import { useCallback, useMemo, useState } from "react";
+import { Dimensions, Image, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { BarChart, PieChart } from "react-native-chart-kit";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppTheme } from "../../contexts/AppThemeContext";
@@ -23,10 +24,16 @@ export default function AnalyticsView({
   title = "Analytics",
   expenses,
   categories,
+  onBack,
 }: {
   title?: string;
   expenses: any[];
   categories: { id: string; name: string }[];
+  // Only passed by app/analytics.tsx, which is pushed onto the stack from
+  // the group screen (and has no native header — see app/_layout.tsx's
+  // headerShown: false). The Analytics tab is a bottom-tab root, so it's
+  // rendered without this and gets no back button.
+  onBack?: () => void;
 }) {
   const { colors } = useAppTheme();
   const [selectedMonth, setSelectedMonth] = useState(
@@ -34,7 +41,8 @@ export default function AnalyticsView({
   );
   const [compareMonth1, setCompareMonth1] = useState("");
   const [compareMonth2, setCompareMonth2] = useState("");
-  const [chartType, setChartType] = useState("pie");
+  // No UI toggles this yet — pie is the only chart type rendered today.
+  const chartType = "pie";
 
   // available months in data
   const availableMonths = useMemo(() => {
@@ -54,8 +62,9 @@ export default function AnalyticsView({
     (sum, e) => sum + Number(e.amount),
     0
   );
-  const CATEGORY_MAP = Object.fromEntries(
-    categories.map((c) => [c.id, c.name])
+  const CATEGORY_MAP = useMemo(
+    () => Object.fromEntries(categories.map((c) => [c.id, c.name])),
+    [categories]
   );
 
   const categoryData = useMemo(() => {
@@ -72,13 +81,14 @@ export default function AnalyticsView({
       legendFontColor: colors.text,
       legendFontSize: 12,
     }));
-  }, [filteredExpenses, colors.text]);
+  }, [filteredExpenses, CATEGORY_MAP, colors.text]);
 
-  // comparison chart
-  const comparisonData: any = useMemo(() => {
-    if (!compareMonth1 || !compareMonth2) return null;
-
-    const groupByMonth = (month: string) => {
+  // Shared by the manual "Compare Two Months" chart below and the
+  // auto-generated Insights card — totals per category for a given month.
+  // Memoized so the useMemos below can list it as a dependency instead of
+  // silently reading whatever CATEGORY_MAP/expenses happened to close over.
+  const groupByMonth = useCallback(
+    (month: string) => {
       const grouped: Record<string, number> = {};
       expenses
         .filter((e) => e.date.startsWith(month))
@@ -88,7 +98,75 @@ export default function AnalyticsView({
             (grouped[categoryName] || 0) + Number(e.amount);
         });
       return grouped;
+    },
+    [expenses, CATEGORY_MAP]
+  );
+
+  // The calendar month right before whichever one is selected, for the
+  // auto month-over-month comparison in Insights (independent of the
+  // manually-picked compareMonth1/compareMonth2 below).
+  const previousMonth = useMemo(() => {
+    const [y, m] = selectedMonth.split("-").map(Number);
+    const d = new Date(y, m - 2, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  }, [selectedMonth]);
+
+  // Plain-English "what changed" summary: this month's top category, and
+  // whichever categories moved the most vs. last month.
+  const insights = useMemo(() => {
+    const thisMonth = groupByMonth(selectedMonth);
+    const entries = Object.entries(thisMonth);
+    if (entries.length === 0) return null;
+
+    const prevMonth = groupByMonth(previousMonth);
+    const hasPrevData = Object.keys(prevMonth).length > 0;
+
+    const [topCategory, topAmount] = entries.reduce((a, b) =>
+      b[1] > a[1] ? b : a
+    );
+    const topPrevAmount = prevMonth[topCategory] || 0;
+    const topChangePct =
+      topPrevAmount > 0 ? ((topAmount - topPrevAmount) / topPrevAmount) * 100 : null;
+
+    type Delta = { name: string; amount: number; prevAmount: number; delta: number };
+    let biggestIncrease: Delta | null = null;
+    let biggestDecrease: Delta | null = null;
+
+    if (hasPrevData) {
+      const allCategories = Array.from(
+        new Set([...Object.keys(thisMonth), ...Object.keys(prevMonth)])
+      );
+      const deltas: Delta[] = allCategories.map((name) => {
+        const amount = thisMonth[name] || 0;
+        const prevAmount = prevMonth[name] || 0;
+        return { name, amount, prevAmount, delta: amount - prevAmount };
+      });
+
+      const increases = deltas.filter((d) => d.delta > 0 && d.name !== topCategory);
+      const decreases = deltas.filter((d) => d.delta < 0);
+
+      biggestIncrease = increases.length
+        ? increases.reduce((a, b) => (b.delta > a.delta ? b : a))
+        : null;
+      biggestDecrease = decreases.length
+        ? decreases.reduce((a, b) => (b.delta < a.delta ? b : a))
+        : null;
+    }
+
+    return {
+      topCategory,
+      topAmount,
+      topPrevAmount,
+      topChangePct,
+      hasPrevData,
+      biggestIncrease,
+      biggestDecrease,
     };
+  }, [selectedMonth, previousMonth, groupByMonth]);
+
+  // comparison chart
+  const comparisonData: any = useMemo(() => {
+    if (!compareMonth1 || !compareMonth2) return null;
 
     const data1 = groupByMonth(compareMonth1);
     const data2 = groupByMonth(compareMonth2);
@@ -110,7 +188,7 @@ export default function AnalyticsView({
         },
       ],
     };
-  }, [compareMonth1, compareMonth2, expenses]);
+  }, [compareMonth1, compareMonth2, groupByMonth]);
 
   const roundedData = categoryData.map((c) => Math.round(c.amount));
 
@@ -126,16 +204,22 @@ export default function AnalyticsView({
           flexGrow: 1,
         }}
       >
-      <Text
+      <View
         style={{
-          fontSize: 22,
-          fontWeight: "700",
+          flexDirection: "row",
+          alignItems: "center",
           marginBottom: 16,
-          color: colors.text,
         }}
       >
-        {title}
-      </Text>
+        {onBack && (
+          <TouchableOpacity onPress={onBack} style={{ padding: 4, marginRight: 8 }}>
+            <Ionicons name="arrow-back" size={22} color={colors.text} />
+          </TouchableOpacity>
+        )}
+        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.text }}>
+          {title}
+        </Text>
+      </View>
 
       {expenses.length === 0 ? (
         <View style={{ alignItems: "center", paddingTop: 40 }}>
@@ -207,6 +291,102 @@ export default function AnalyticsView({
         Total Expenditure:{" "}
         <Text style={{ fontWeight: "700" }}>₹{totalExpenditure}</Text>
       </Text>
+
+      {/* Insights — plain-English read of what's driving this month's
+          spend, compared automatically to the month right before it. */}
+      {insights && (
+        <View style={{ marginBottom: 24 }}>
+          <Text
+            style={{ fontSize: 18, fontWeight: "700", marginBottom: 12, color: colors.text }}
+          >
+            Insights
+          </Text>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "flex-start",
+              backgroundColor: colors.primaryTint,
+              borderRadius: 14,
+              padding: 14,
+              marginBottom: 10,
+            }}
+          >
+            <Ionicons
+              name="trophy"
+              size={18}
+              color={colors.primary}
+              style={{ marginRight: 10, marginTop: 1 }}
+            />
+            <Text style={{ flex: 1, color: colors.text, fontSize: 13, lineHeight: 19 }}>
+              <Text style={{ fontWeight: "700" }}>{insights.topCategory}</Text> is your top
+              category this month — ₹{Math.round(insights.topAmount)}
+              {insights.topChangePct !== null ? (
+                <>
+                  , {insights.topChangePct >= 0 ? "up" : "down"}{" "}
+                  {Math.abs(Math.round(insights.topChangePct))}% from ₹
+                  {Math.round(insights.topPrevAmount)} last month.
+                </>
+              ) : insights.hasPrevData ? (
+                ". You didn't spend on this last month."
+              ) : (
+                ". No data from last month to compare yet."
+              )}
+            </Text>
+          </View>
+
+          {insights.biggestIncrease && (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                backgroundColor: colors.dangerBg,
+                borderRadius: 14,
+                padding: 14,
+                marginBottom: 10,
+              }}
+            >
+              <Ionicons
+                name="trending-up"
+                size={18}
+                color={colors.danger}
+                style={{ marginRight: 10, marginTop: 1 }}
+              />
+              <Text style={{ flex: 1, color: colors.text, fontSize: 13, lineHeight: 19 }}>
+                <Text style={{ fontWeight: "700" }}>{insights.biggestIncrease.name}</Text>{" "}
+                spend jumped the most this month — ₹
+                {Math.round(insights.biggestIncrease.amount)} vs ₹
+                {Math.round(insights.biggestIncrease.prevAmount)} last month.
+              </Text>
+            </View>
+          )}
+
+          {insights.biggestDecrease && (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                backgroundColor: colors.successBg,
+                borderRadius: 14,
+                padding: 14,
+              }}
+            >
+              <Ionicons
+                name="trending-down"
+                size={18}
+                color={colors.success}
+                style={{ marginRight: 10, marginTop: 1 }}
+              />
+              <Text style={{ flex: 1, color: colors.text, fontSize: 13, lineHeight: 19 }}>
+                <Text style={{ fontWeight: "700" }}>{insights.biggestDecrease.name}</Text>{" "}
+                spend dropped the most this month — ₹
+                {Math.round(insights.biggestDecrease.amount)} vs ₹
+                {Math.round(insights.biggestDecrease.prevAmount)} last month.
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
 
       {/* Pie Chart */}
       {categoryData.length > 0 ? (

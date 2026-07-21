@@ -43,7 +43,7 @@ export default function SmsExpenseRedirect() {
     };
 
     redirect();
-  }, []);
+  }, [title, amount, notificationId, router]);
 
   return <CoinDropLoader />;
 }

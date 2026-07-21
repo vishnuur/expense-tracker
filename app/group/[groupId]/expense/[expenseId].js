@@ -266,6 +266,29 @@ export default function ExpenseDetails() {
             </Text>
           </View>
 
+          {/* Manual vs. SMS-detected origin. Expenses saved before this
+              field existed have no `source` — treated as manual, which is
+              accurate for all of them anyway. */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              alignSelf: "flex-start",
+              marginTop: -12,
+              marginBottom: 20,
+            }}
+          >
+            <Ionicons
+              name={expense.source === "sms" ? "chatbubble-ellipses-outline" : "create-outline"}
+              size={13}
+              color={colors.subtext}
+              style={{ marginRight: 5 }}
+            />
+            <Text style={{ color: colors.subtext, fontSize: 12 }}>
+              {expense.source === "sms" ? "Added from message" : "Added manually"}
+            </Text>
+          </View>
+
           {/* Amount / Paid by / Date */}
           <View
             style={{

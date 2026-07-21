@@ -37,7 +37,7 @@ export default function GroupCard({
         <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
           <Ionicons name="trash-outline" size={20} color={colors.danger} style={{ marginRight: 8 }} />
           <Text style={{ fontSize: 16, fontWeight: "700", color: colors.danger, flex: 1 }}>
-            {item.pendingDeletion.deletedByName} deleted "{item.title}"
+            {item.pendingDeletion.deletedByName} deleted &quot;{item.title}&quot;
           </Text>
         </View>
         <Text style={{ fontSize: 13, color: colors.subtext, marginBottom: 16 }}>

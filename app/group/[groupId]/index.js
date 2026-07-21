@@ -2,20 +2,18 @@ import CoinDropLoader from "@/components/CoinDropLoader";
 import SelectedUserChips from "@/components/groups/SelectedUserChips";
 import UserSearchSelect from "@/components/groups/UserSearchSelect";
 import { useAppTheme } from "@/contexts/AppThemeContext";
+import { useGroups } from "@/hooks/useGroups";
 import { searchUsers } from "@/hooks/useUserSearch";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import {
   arrayUnion,
-  collection,
   doc,
   getDoc,
   onSnapshot,
-  query,
   runTransaction,
   updateDoc,
-  where,
 } from "firebase/firestore";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -78,23 +76,31 @@ export default function GroupHistory() {
   const [categoryManuallySet, setCategoryManuallySet] = useState(false);
   const [paidBy, setPaidBy] = useState("");
   const [splitPercentages, setSplitPercentages] = useState({}); // { memberName: percent }
+  // "By Amount" / "By Shares" are alternate ways to fill in the same split
+  // — only whichever one is active gets converted to percentages (the
+  // storage format) on save, see addExpense(). Kept as separate maps so
+  // switching between tabs doesn't lose what you typed in the other one.
+  const [splitMethod, setSplitMethod] = useState("percentage"); // "percentage" | "amount" | "shares"
+  const [splitAmounts, setSplitAmounts] = useState({}); // { memberName: amount }
+  const [splitShares, setSplitShares] = useState({}); // { memberName: shares }
   const [editingExpenseId, setEditingExpenseId] = useState(null);
   const [selectedMonth, setSelectedMonth] = useState("all"); // "all" or "2025-10"
   const [settleModalVisible, setSettleModalVisible] = useState(false);
   const [fromMember, setFromMember] = useState("");
   const [toMember, setToMember] = useState("");
   const [settleAmount, setSettleAmount] = useState("");
-  const [fabOpen, setFabOpen] = useState(false);
-  const [addExpenseModalVisible, setAddExpenseModalVisible] = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
   const [balancesExpanded, setBalancesExpanded] = useState(false);
   const { width: windowWidth } = useWindowDimensions();
 
-  // All of the user's groups (not just this one) so the Add Expense modal's
-  // Group dropdown can target a different group than the one you're viewing
-  // — needed for expenses opened via the SMS-detected notification flow.
-  const [allGroups, setAllGroups] = useState([]);
+  // All of the user's groups (not just this one) so the Add Transaction
+  // modal's Group dropdowns can target a different group than the one
+  // you're viewing — needed for transactions opened via the SMS-detected
+  // notification flow. Shared with Home/Groups tab (see hooks/useGroups.ts)
+  // so this list can't drift out of sync with what those screens show.
+  const { groups: allGroups } = useGroups();
   const [selectedExpenseGroupId, setSelectedExpenseGroupId] = useState(null);
+  const [selectedSettlementGroupId, setSelectedSettlementGroupId] = useState(null);
   const hasPrefilledFromNotification = useRef(false);
   const hasOpenedAddMemberFromParam = useRef(false);
   const hasOpenedSettleFromParam = useRef(false);
@@ -165,7 +171,7 @@ export default function GroupHistory() {
       );
       setSplitPercentages(defaultSplit);
     }
-  }, [group, colors]);
+  }, [group, colors, navigation]);
 
   // Default the Add Expense modal's Group dropdown to the group this screen
   // is showing. Only runs once per load — doesn't fight the user's own
@@ -192,7 +198,37 @@ export default function GroupHistory() {
       (m) => (defaultSplit[m.name] = 100 / targetGroup.members.length)
     );
     setSplitPercentages(defaultSplit);
+    // The member set changed, so any By Amount/By Shares entries typed for
+    // the previous group no longer apply — clear them and let the tabs
+    // re-default to an equal split next time they're opened.
+    setSplitAmounts({});
+    setSplitShares({});
   }, [selectedExpenseGroupId, allGroups, group?.id]);
+
+  // Same defaulting as the Expense dropdown above, for the Settlement tab's
+  // own Group dropdown.
+  useEffect(() => {
+    if (group && !selectedSettlementGroupId) {
+      setSelectedSettlementGroupId(group.id);
+    }
+  }, [group, selectedSettlementGroupId]);
+
+  // If the user switches the Settlement tab's Group dropdown away from the
+  // loaded group, the previously-picked From/To names may not exist as
+  // members of the new group — reset them instead of letting a stale name
+  // through to addSettlement().
+  useEffect(() => {
+    if (!selectedSettlementGroupId || selectedSettlementGroupId === group?.id)
+      return;
+
+    const targetGroup = allGroups.find((g) => g.id === selectedSettlementGroupId);
+    if (!targetGroup?.members?.length) return;
+
+    const uid = auth.currentUser?.uid;
+    const meInTargetGroup = targetGroup.members.find((m) => m.uid === uid)?.name;
+    setFromMember(meInTargetGroup || "");
+    setToMember("");
+  }, [selectedSettlementGroupId, allGroups, group?.id]);
 
   // Auto-open + prefill the Add Expense modal when arriving here from the
   // SMS-detected-expense notification (see sms/ExpenseNavigation.ts for the
@@ -327,24 +363,6 @@ export default function GroupHistory() {
     ...filteredSettlements.map((s) => ({ ...s, activityType: "settlement" })),
   ].sort((a, b) => new Date(b.date) - new Date(a.date));
 
-  // All of the current user's groups, for the Add Expense modal's Group
-  // dropdown (defaults to the group open in this screen — see below).
-  useEffect(() => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
-
-    const q = query(
-      collection(db, "groups"),
-      where("memberIds", "array-contains", uid)
-    );
-
-    const unsub = onSnapshot(q, (snap) => {
-      setAllGroups(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
-
-    return () => unsub();
-  }, []);
-
   useEffect(() => {
     if (!groupId) return;
 
@@ -358,7 +376,7 @@ export default function GroupHistory() {
     });
 
     return () => unsub();
-  }, [groupId]);
+  }, [groupId, router]);
 
   // Shared by both a successful save and Cancel — the modal used to leave
   // stale expenseName/expenseAmount/etc. behind on Cancel, only clearing
@@ -373,8 +391,12 @@ export default function GroupHistory() {
       (m) => (defaultSplit[m.name] = 100 / group.members.length)
     );
     setSplitPercentages(defaultSplit);
+    setSplitMethod("percentage");
+    setSplitAmounts({});
+    setSplitShares({});
     setEditingExpenseId(null);
     setSelectedExpenseGroupId(group.id);
+    setSelectedSettlementGroupId(group.id);
     setCategoryManuallySet(false);
     setRememberTitle(false);
   };
@@ -396,14 +418,54 @@ export default function GroupHistory() {
       return;
     }
 
-    // validate split percentages sum
-    const sum = Object.values(splitPercentages).reduce(
-      (a, b) => a + Number(b),
-      0
-    );
-    if (Math.round(sum) !== 100) {
-      Alert.alert("Invalid split", "Sum of split percentages must be 100.");
-      return;
+    // Validate whichever split method is active, then convert it to
+    // percentages — the storage format every other screen (balances,
+    // expense detail, edit) already expects.
+    let finalSplitPercentages = splitPercentages;
+
+    if (splitMethod === "percentage") {
+      const sum = Object.values(splitPercentages).reduce(
+        (a, b) => a + Number(b),
+        0
+      );
+      if (Math.round(sum) !== 100) {
+        Alert.alert("Invalid split", "Sum of split percentages must be 100.");
+        return;
+      }
+    } else if (splitMethod === "amount") {
+      const total = parseFloat(expenseAmount);
+      const amountSum = Object.values(splitAmounts).reduce(
+        (a, b) => a + (Number(b) || 0),
+        0
+      );
+      if (Math.abs(amountSum - total) > 0.01) {
+        Alert.alert(
+          "Invalid split",
+          `Amounts must add up to ₹${total.toFixed(2)}.`
+        );
+        return;
+      }
+      finalSplitPercentages = Object.fromEntries(
+        Object.entries(splitAmounts).map(([name, amt]) => [
+          name,
+          total > 0 ? ((Number(amt) || 0) / total) * 100 : 0,
+        ])
+      );
+    } else if (splitMethod === "shares") {
+      const shareSum = Object.values(splitShares).reduce(
+        (a, b) => a + (Number(b) || 0),
+        0
+      );
+      if (shareSum <= 0) {
+        Alert.alert("Invalid split", "Enter at least one share.");
+        return;
+      }
+      finalSplitPercentages = Object.fromEntries(
+        Object.entries(splitShares).map(([name, shares]) => [
+          name,
+          ((Number(shares) || 0) / shareSum) * 100,
+        ])
+      );
     }
 
     // Editing always targets the current group (no group-switching mid-edit,
@@ -423,15 +485,26 @@ export default function GroupHistory() {
       ? group.expenses?.find((e) => e.id === editingExpenseId)?.location
       : await getBestEffortExpenseLocation();
 
+    // Tracks whether this expense was typed in by hand or came from a
+    // tapped SMS notification, for display on the expense detail screen.
+    // Edits carry over the original expense's source rather than
+    // re-deriving it — editing isn't a new origin.
+    const source = editingExpenseId
+      ? group.expenses?.find((e) => e.id === editingExpenseId)?.source
+      : params.notificationId
+      ? "sms"
+      : "manual";
+
     const newExpense = {
       id: editingExpenseId ? editingExpenseId : uuid.v4(),
       name: expenseName,
       amount: parseFloat(expenseAmount),
       category: expenseCategory,
       paidBy,
-      split: { ...splitPercentages },
+      split: { ...finalSplitPercentages },
       date: new Date().toISOString(),
       ...(location ? { location } : {}),
+      ...(source ? { source } : {}),
     };
 
     try {
@@ -469,8 +542,17 @@ export default function GroupHistory() {
 
         // "Remember this title" — teaches the category to auto-select next
         // time. Best-effort: shouldn't block the expense save if it fails.
+        // When this came from a notification, always remember the original
+        // SMS-parsed title rather than whatever's currently in the title
+        // box — the user may have edited it before saving, but future
+        // matching notifications will still carry the original merchant
+        // name, not the edit.
         if (rememberTitle) {
-          addCategoryKeyword(targetGroupId, expenseCategory, expenseName).catch(
+          const keywordSource =
+            notificationFlowActive && params.prefillTitle
+              ? String(params.prefillTitle)
+              : expenseName;
+          addCategoryKeyword(targetGroupId, expenseCategory, keywordSource).catch(
             (err) => console.log("Failed to remember keyword", err)
           );
         }
@@ -512,6 +594,12 @@ export default function GroupHistory() {
       return;
     }
 
+    // Defaults to the current group for the standalone Settle Up modal
+    // (which has no Group dropdown of its own); the Settlement tab of the
+    // unified Add Transaction modal lets this point at a different group.
+    const targetGroupId = selectedSettlementGroupId || group.id;
+    const isCurrentGroup = targetGroupId === group.id;
+
     const newSettlement = {
       id: uuid.v4(),
       from: fromMember,
@@ -523,17 +611,23 @@ export default function GroupHistory() {
     try {
       // Appended atomically — safe even if another settlement or expense
       // is written to the same group at the same time.
-      await updateDoc(doc(db, "groups", group.id), {
+      await updateDoc(doc(db, "groups", targetGroupId), {
         settlements: arrayUnion(newSettlement),
       });
+
+      const targetGroupData = isCurrentGroup
+        ? group
+        : (await getDoc(doc(db, "groups", targetGroupId))).data() || {};
 
       // Only the two people involved in the settlement need to know —
       // unlike a new expense, it doesn't change anyone else's balance.
       notifyOtherMembers(
-        group.members.filter((m) => m.name === fromMember || m.name === toMember),
+        (targetGroupData.members || []).filter(
+          (m) => m.name === fromMember || m.name === toMember
+        ),
         "Settlement recorded",
-        `${fromMember} settled ₹${newSettlement.amount.toFixed(2)} with ${toMember} in ${group.title}`,
-        { groupId: group.id, type: "settlement" }
+        `${fromMember} settled ₹${newSettlement.amount.toFixed(2)} with ${toMember} in ${targetGroupData.title}`,
+        { groupId: targetGroupId, type: "settlement" }
       );
     } catch (err) {
       console.log("Failed to save settlement", err);
@@ -549,6 +643,7 @@ export default function GroupHistory() {
     setFromMember("");
     setToMember("");
     setSettleAmount("");
+    setSelectedSettlementGroupId(group.id);
     setSettleModalVisible(false);
     finishTransactionModal();
     setTransactionTab("expense");
@@ -561,6 +656,38 @@ export default function GroupHistory() {
     if (!/^\d*\.?\d{0,2}$/.test(value)) return;
     const updated = { ...splitPercentages, [memberName]: Number(value) };
     setSplitPercentages(updated);
+  };
+
+  const updateSplitAmount = (memberName, value) => {
+    if (!/^\d*\.?\d{0,2}$/.test(value)) return;
+    setSplitAmounts({ ...splitAmounts, [memberName]: value });
+  };
+
+  const updateSplitShare = (memberName, value) => {
+    if (!/^\d*\.?\d{0,2}$/.test(value)) return;
+    setSplitShares({ ...splitShares, [memberName]: value });
+  };
+
+  // Fills in an equal split the first time a By Amount/By Shares tab is
+  // opened for the current members — mirrors the equal-percentage default
+  // the modal already opens with, without discarding edits if the user
+  // switches back and forth between tabs.
+  const selectSplitMethod = (method) => {
+    setSplitMethod(method);
+
+    if (method === "amount" && Object.keys(splitAmounts).length === 0) {
+      const total = parseFloat(expenseAmount) || 0;
+      const equal = group.members.length ? total / group.members.length : 0;
+      const defaults = {};
+      group.members.forEach((m) => (defaults[m.name] = equal.toFixed(2)));
+      setSplitAmounts(defaults);
+    }
+
+    if (method === "shares" && Object.keys(splitShares).length === 0) {
+      const defaults = {};
+      group.members.forEach((m) => (defaults[m.name] = "1"));
+      setSplitShares(defaults);
+    }
   };
 
   const currentUserName = group?.members?.find(
@@ -627,6 +754,19 @@ export default function GroupHistory() {
     (a, b) => a + Number(b),
     0
   );
+  const splitAmountSum = Object.values(splitAmounts).reduce(
+    (a, b) => a + (Number(b) || 0),
+    0
+  );
+  const splitShareSum = Object.values(splitShares).reduce(
+    (a, b) => a + (Number(b) || 0),
+    0
+  );
+  // Which group the Settlement tab's From/To pickers and addSettlement()
+  // should use — the group selected in its own dropdown, falling back to
+  // the group this screen is showing.
+  const settlementTargetGroup =
+    allGroups.find((g) => g.id === selectedSettlementGroupId) || group;
   const fieldIconBoxStyle = {
     width: 36,
     height: 36,
@@ -678,6 +818,14 @@ export default function GroupHistory() {
   const totalYouOwe = oweEntries.reduce((sum, b) => sum + b.amount, 0);
   const totalYoureOwed = lentEntries.reduce((sum, b) => sum + b.amount, 0);
   const netBalance = totalYoureOwed - totalYouOwe;
+
+  // Whole-group spend for the current calendar month — independent of the
+  // "All Expenses" month filter below, which the user may have changed to
+  // look at a different month.
+  const thisMonthKey = new Date().toISOString().slice(0, 7);
+  const totalExpenseThisMonth = (group?.expenses || [])
+    .filter((e) => e.date.slice(0, 7) === thisMonthKey)
+    .reduce((sum, e) => sum + Number(e.amount), 0);
 
   const openSettleUp = () => {
     setFromMember(currentUserName || "");
@@ -737,12 +885,31 @@ export default function GroupHistory() {
               {group.title}
             </Text>
           </View>
-          <TouchableOpacity
-            onPress={() => router.push(`/group/${groupId}/settings`)}
-            style={{ padding: 8 }}
-          >
-            <Ionicons name="settings-outline" size={22} color={colors.text} />
-          </TouchableOpacity>
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            <TouchableOpacity
+              onPress={() => router.push(`/analytics?groupId=${groupId}`)}
+              style={{ padding: 8 }}
+            >
+              <View
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 15,
+                  backgroundColor: "#F3E8FF",
+                  justifyContent: "center",
+                  alignItems: "center",
+                }}
+              >
+                <Ionicons name="bar-chart" size={17} color="#8e44ad" />
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => router.push(`/group/${groupId}/settings`)}
+              style={{ padding: 8 }}
+            >
+              <Ionicons name="settings-outline" size={22} color={colors.text} />
+            </TouchableOpacity>
+          </View>
         </View>}
 
       <View style={{ flex: 1, padding: 16 }}>
@@ -865,7 +1032,6 @@ export default function GroupHistory() {
                 backgroundColor: colors.successBg,
                 borderRadius: 16,
                 padding: 14,
-                marginRight: 8,
               }}
             >
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
@@ -878,56 +1044,80 @@ export default function GroupHistory() {
                 ₹{totalYoureOwed.toFixed(2)}
               </Text>
             </View>
-
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: colors.primaryTint,
-                borderRadius: 16,
-                padding: 14,
-              }}
-            >
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <Text style={{ color: colors.subtext, fontSize: 12, fontWeight: "600" }}>
-                  Net balance
-                </Text>
-                <Ionicons name="wallet" size={14} color={colors.primary} />
-              </View>
-              <Text style={{ color: colors.primary, fontWeight: "800", fontSize: 18, marginTop: 6 }}>
-                {netBalance < 0 ? "-" : ""}₹{Math.abs(netBalance).toFixed(2)}
-              </Text>
-            </View>
           </View>
 
           {balancesExpanded && (
-            <View
-              style={{
-                marginTop: 10,
-                padding: 16,
-                backgroundColor: balanceCardBg,
-                borderRadius: 16,
-              }}
-            >
-              {simplifiedBalances.length === 0 ? (
-                <Text style={{ color: colors.text, fontSize: 15, fontWeight: "600" }}>
-                  All settled up
-                </Text>
-              ) : (
-                simplifiedBalances.map((b, idx) => (
-                  <Text
-                    key={idx}
-                    style={{
-                      color: b.type === "owe" ? colors.danger : colors.success,
-                      marginBottom: idx < simplifiedBalances.length - 1 ? 6 : 0,
-                      fontWeight: "600",
-                      fontSize: 15,
-                    }}
-                  >
-                    {b.label} ₹{b.amount.toFixed(2)}
+            <>
+              <View style={{ flexDirection: "row", marginTop: 8 }}>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor: colors.primaryTint,
+                    borderRadius: 16,
+                    padding: 14,
+                    marginRight: 8,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    <Text style={{ color: colors.subtext, fontSize: 12, fontWeight: "600" }}>
+                      Net balance
+                    </Text>
+                    <Ionicons name="wallet" size={14} color={colors.primary} />
+                  </View>
+                  <Text style={{ color: colors.primary, fontWeight: "800", fontSize: 18, marginTop: 6 }}>
+                    {netBalance < 0 ? "-" : ""}₹{Math.abs(netBalance).toFixed(2)}
                   </Text>
-                ))
-              )}
-            </View>
+                </View>
+
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor: colors.chipBg,
+                    borderRadius: 16,
+                    padding: 14,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    <Text style={{ color: colors.subtext, fontSize: 12, fontWeight: "600" }}>
+                      This month
+                    </Text>
+                    <Ionicons name="calendar-outline" size={14} color={colors.text} />
+                  </View>
+                  <Text style={{ color: colors.text, fontWeight: "800", fontSize: 18, marginTop: 6 }}>
+                    ₹{totalExpenseThisMonth.toFixed(2)}
+                  </Text>
+                </View>
+              </View>
+
+              <View
+                style={{
+                  marginTop: 10,
+                  padding: 16,
+                  backgroundColor: balanceCardBg,
+                  borderRadius: 16,
+                }}
+              >
+                {simplifiedBalances.length === 0 ? (
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: "600" }}>
+                    All settled up
+                  </Text>
+                ) : (
+                  simplifiedBalances.map((b, idx) => (
+                    <Text
+                      key={idx}
+                      style={{
+                        color: b.type === "owe" ? colors.danger : colors.success,
+                        marginBottom: idx < simplifiedBalances.length - 1 ? 6 : 0,
+                        fontWeight: "600",
+                        fontSize: 15,
+                      }}
+                    >
+                      {b.label} ₹{b.amount.toFixed(2)}
+                    </Text>
+                  ))
+                )}
+              </View>
+            </>
           )}
         </View>
 
@@ -1021,7 +1211,10 @@ export default function GroupHistory() {
             renderItem={({ item }) => {
               if (item.activityType === "settlement") {
                 return (
-                  <View
+                  <TouchableOpacity
+                    onPress={() =>
+                      router.push(`/group/${group.id}/settlement/${item.id}`)
+                    }
                     style={{
                       flexDirection: "row",
                       justifyContent: "space-between",
@@ -1058,10 +1251,11 @@ export default function GroupHistory() {
                         to {item.to}
                       </Text>
                     </View>
-                    <Text style={{ color: colors.subtext, fontSize: 12 }}>
+                    <Text style={{ color: colors.subtext, fontSize: 12, marginRight: 4 }}>
                       {new Date(item.date).toLocaleDateString()}
                     </Text>
-                  </View>
+                    <Ionicons name="chevron-forward" size={16} color={colors.success} />
+                  </TouchableOpacity>
                 );
               }
 
@@ -1107,6 +1301,9 @@ export default function GroupHistory() {
                         setExpenseCategory(item.category);
                         setPaidBy(item.paidBy);
                         setSplitPercentages({ ...item.split });
+                        setSplitMethod("percentage");
+                        setSplitAmounts({});
+                        setSplitShares({});
                         setEditingExpenseId(item.id);
                         setModalVisible(true);
                       } else if (buttonIndex === 2) deleteExpense(item.id);
@@ -1123,6 +1320,9 @@ export default function GroupHistory() {
                         setExpenseCategory(item.category);
                         setPaidBy(item.paidBy);
                         setSplitPercentages({ ...item.split });
+                        setSplitMethod("percentage");
+                        setSplitAmounts({});
+                        setSplitShares({});
                         setEditingExpenseId(item.id);
                         setModalVisible(true);
                       },
@@ -1224,34 +1424,23 @@ export default function GroupHistory() {
           />
         )}
 
-        {/* Floating Add Expense Button — Settle Up isn't a separate action
-            here anymore, it's the Settlement tab inside the same modal. */}
-        <FAB.Group
-          open={fabOpen}
-          icon={fabOpen ? "close" : "plus"}
-          actions={[
-            {
-              icon: "cash-plus",
-              label: "Add Expense",
-              onPress: () => {
-                setTransactionTab("expense");
-                setFromMember(currentUserName || "");
-                setModalVisible(true);
-              },
-            },
-            ...(filteredExpenses.length > 0
-              ? [
-                  {
-                    icon: "chart-bar",
-                    label: "Analytics",
-                    onPress: () => router.push(`/analytics?groupId=${groupId}`),
-                  },
-                ]
-              : []),
-          ]}
-          onStateChange={({ open }) => setFabOpen(open)}
-          fabStyle={{ backgroundColor: colors.primary }}
-          visible
+        {/* Floating Add Expense Button — opens the Add Expense modal
+            directly. Settle Up isn't a separate action here anymore, it's
+            the Settlement tab inside the same modal, and Analytics moved
+            to the graph icon in the header above. */}
+        <FAB
+          icon="plus"
+          onPress={() => {
+            setTransactionTab("expense");
+            setFromMember(currentUserName || "");
+            setModalVisible(true);
+          }}
+          style={{
+            position: "absolute",
+            right: 16,
+            bottom: 16,
+            backgroundColor: colors.primary,
+          }}
         />
         </>}
 
@@ -1382,6 +1571,40 @@ export default function GroupHistory() {
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
               >
+                    {/* Group — settlements belong to a group, and the
+                        group loaded on this screen may not be the one the
+                        user actually meant (e.g. arriving via a
+                        notification tap). */}
+                    <Text style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}>
+                      Group
+                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 12 }}>
+                      <View style={fieldIconBoxStyle}>
+                        <Ionicons name="people-outline" size={18} color={colors.primary} />
+                      </View>
+                      <View
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: colors.inputBorder,
+                          borderRadius: 12,
+                          overflow: "hidden",
+                          backgroundColor: colors.inputBackground,
+                        }}
+                      >
+                        <Picker
+                          selectedValue={selectedSettlementGroupId}
+                          onValueChange={(v) => setSelectedSettlementGroupId(v)}
+                          dropdownIconColor={colors.text}
+                          style={{ color: colors.text }}
+                        >
+                          {allGroups.map((g) => (
+                            <Picker.Item key={g.id} label={g.title} value={g.id} />
+                          ))}
+                        </Picker>
+                      </View>
+                    </View>
+
                     {/* From */}
                     <Text style={{ fontWeight: "600", color: colors.text, marginBottom: 6 }}>
                       From
@@ -1407,7 +1630,7 @@ export default function GroupHistory() {
                           style={{ color: colors.text }}
                         >
                           <Picker.Item label="Select Member" value="" />
-                          {group.members.map((m) => (
+                          {settlementTargetGroup.members.map((m) => (
                             <Picker.Item key={m.id} label={m.name} value={m.name} />
                           ))}
                         </Picker>
@@ -1439,7 +1662,7 @@ export default function GroupHistory() {
                           style={{ color: colors.text }}
                         >
                           <Picker.Item label="Select Member" value="" />
-                          {group.members.map((m) => (
+                          {settlementTargetGroup.members.map((m) => (
                             <Picker.Item key={m.id} label={m.name} value={m.name} />
                           ))}
                         </Picker>
@@ -1486,6 +1709,7 @@ export default function GroupHistory() {
                         setFromMember("");
                         setToMember("");
                         setSettleAmount("");
+                        setSelectedSettlementGroupId(group.id);
                         finishTransactionModal();
                         setTransactionTab("expense");
                       }}
@@ -1734,12 +1958,112 @@ export default function GroupHistory() {
                   </View>
                 </View>
 
-                {/* Split Percentages */}
-                <Text
-                  style={{ marginTop: 16, fontWeight: "600", color: colors.text }}
+                {/* Split Method */}
+                <View
+                  style={{
+                    borderWidth: 1,
+                    borderColor: colors.inputBorder,
+                    borderRadius: 16,
+                    padding: 12,
+                    marginTop: 16,
+                  }}
                 >
-                  Split Percentages
-                </Text>
+                  <Text style={{ fontWeight: "700", color: colors.text, marginBottom: 10 }}>
+                    Split Method
+                  </Text>
+                  <View style={{ flexDirection: "row" }}>
+                    {[
+                      { key: "percentage", label: "By Percentage" },
+                      { key: "amount", label: "By Amount" },
+                      { key: "shares", label: "By Shares" },
+                    ].map((opt, idx) => {
+                      const active = splitMethod === opt.key;
+                      return (
+                        <TouchableOpacity
+                          key={opt.key}
+                          onPress={() => selectSplitMethod(opt.key)}
+                          style={{
+                            flex: 1,
+                            marginLeft: idx > 0 ? 8 : 0,
+                            alignItems: "center",
+                            paddingVertical: 12,
+                            borderRadius: 12,
+                            borderWidth: active ? 1.5 : 1,
+                            borderColor: active ? colors.primary : colors.inputBorder,
+                            backgroundColor: active ? colors.primaryTint : "transparent",
+                          }}
+                        >
+                          {opt.key === "shares" ? (
+                            <Ionicons
+                              name="people-outline"
+                              size={20}
+                              color={active ? colors.primary : colors.subtext}
+                            />
+                          ) : (
+                            <View
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: opt.key === "amount" ? 11 : 0,
+                                borderWidth: opt.key === "amount" ? 1.5 : 0,
+                                borderColor: colors.primary,
+                                justifyContent: "center",
+                                alignItems: "center",
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: opt.key === "amount" ? 11 : 18,
+                                  fontWeight: "700",
+                                  color: active ? colors.primary : colors.subtext,
+                                }}
+                              >
+                                {opt.key === "amount" ? "₹" : "%"}
+                              </Text>
+                            </View>
+                          )}
+                          <Text
+                            style={{
+                              marginTop: 6,
+                              fontSize: 12,
+                              fontWeight: "700",
+                              color: active ? colors.primary : colors.subtext,
+                              textAlign: "center",
+                            }}
+                          >
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                {/* Split by <method> */}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginTop: 16,
+                  }}
+                >
+                  <Text style={{ fontWeight: "600", color: colors.text }}>
+                    {splitMethod === "percentage"
+                      ? "Split by Percentage"
+                      : splitMethod === "amount"
+                      ? "Split by Amount"
+                      : "Split by Shares"}
+                  </Text>
+                  <Text style={{ color: colors.primary, fontWeight: "700" }}>
+                    {splitMethod === "percentage"
+                      ? `Total: ${splitSum.toFixed(0)}%`
+                      : splitMethod === "amount"
+                      ? `Total: ₹${splitAmountSum.toFixed(2)}`
+                      : `Total: ${splitShareSum.toFixed(0)} shares`}
+                  </Text>
+                </View>
+
                 {group.members.map((m) => (
                   <View
                     key={m.id}
@@ -1750,22 +2074,68 @@ export default function GroupHistory() {
                     }}
                   >
                     <Text style={{ flex: 1, color: colors.text }}>{m.name}</Text>
-                    <TextInput
-                      style={{
-                        flex: 1,
-                        borderWidth: 1,
-                        borderColor: colors.inputBorder,
-                        borderRadius: 12,
-                        padding: 10,
-                        backgroundColor: colors.inputBackground,
-                        color: colors.text,
-                      }}
-                      placeholderTextColor={colors.placeholder}
-                      keyboardType="numeric"
-                      value={splitPercentages[m.name]?.toString()}
-                      onChangeText={(v) => updateSplit(m.name, v)}
-                    />
-                    <Text style={{ marginLeft: 6, color: colors.text }}>%</Text>
+                    {splitMethod === "percentage" && (
+                      <>
+                        <TextInput
+                          style={{
+                            flex: 1,
+                            borderWidth: 1,
+                            borderColor: colors.inputBorder,
+                            borderRadius: 12,
+                            padding: 10,
+                            backgroundColor: colors.inputBackground,
+                            color: colors.text,
+                          }}
+                          placeholderTextColor={colors.placeholder}
+                          keyboardType="numeric"
+                          value={splitPercentages[m.name]?.toString()}
+                          onChangeText={(v) => updateSplit(m.name, v)}
+                        />
+                        <Text style={{ marginLeft: 6, color: colors.text }}>%</Text>
+                      </>
+                    )}
+                    {splitMethod === "amount" && (
+                      <>
+                        <Text style={{ marginRight: 6, color: colors.text }}>₹</Text>
+                        <TextInput
+                          style={{
+                            flex: 1,
+                            borderWidth: 1,
+                            borderColor: colors.inputBorder,
+                            borderRadius: 12,
+                            padding: 10,
+                            backgroundColor: colors.inputBackground,
+                            color: colors.text,
+                          }}
+                          placeholderTextColor={colors.placeholder}
+                          keyboardType="numeric"
+                          value={splitAmounts[m.name]?.toString()}
+                          onChangeText={(v) => updateSplitAmount(m.name, v)}
+                        />
+                      </>
+                    )}
+                    {splitMethod === "shares" && (
+                      <>
+                        <TextInput
+                          style={{
+                            flex: 1,
+                            borderWidth: 1,
+                            borderColor: colors.inputBorder,
+                            borderRadius: 12,
+                            padding: 10,
+                            backgroundColor: colors.inputBackground,
+                            color: colors.text,
+                          }}
+                          placeholderTextColor={colors.placeholder}
+                          keyboardType="numeric"
+                          value={splitShares[m.name]?.toString()}
+                          onChangeText={(v) => updateSplitShare(m.name, v)}
+                        />
+                        <Text style={{ marginLeft: 6, color: colors.text }}>
+                          {Number(splitShares[m.name]) === 1 ? "share" : "shares"}
+                        </Text>
+                      </>
+                    )}
                   </View>
                 ))}
 
@@ -1790,11 +2160,19 @@ export default function GroupHistory() {
                       style={{ marginRight: 6 }}
                     />
                     <Text style={{ color: colors.primary, fontSize: 13, fontWeight: "600" }}>
-                      Total must equal 100%
+                      {splitMethod === "percentage"
+                        ? "Total must equal 100%"
+                        : splitMethod === "amount"
+                        ? `Total must equal ₹${(parseFloat(expenseAmount) || 0).toFixed(2)}`
+                        : "Split proportionally by shares"}
                     </Text>
                   </View>
                   <Text style={{ color: colors.primary, fontWeight: "700" }}>
-                    {splitSum.toFixed(0)}%
+                    {splitMethod === "percentage"
+                      ? `${splitSum.toFixed(0)}%`
+                      : splitMethod === "amount"
+                      ? `₹${splitAmountSum.toFixed(2)}`
+                      : `${splitShareSum.toFixed(0)}`}
                   </Text>
                 </View>
               </ScrollView>

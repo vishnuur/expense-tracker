@@ -58,7 +58,7 @@ export default function Login() {
       }
     });
     return unsub;
-  }, []);
+  }, [router]);
 
   const login = async () => {
     try {

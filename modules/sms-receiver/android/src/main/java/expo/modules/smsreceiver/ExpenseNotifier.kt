@@ -17,10 +17,9 @@ private const val CHANNEL_ID = "expense-detection"
 private const val CHANNEL_NAME = "Detected Expenses"
 private const val NOTIFICATION_COLOR = 0xFF1779FF.toInt()
 
-// Shared by SmsPaymentReceiver (fires immediately on SMS_RECEIVED, in
-// practice used only to schedule the delayed alarm) and
-// SmsNotificationAlarmReceiver (fires the actual notification once the
-// alarm elapses).
+// Called directly by SmsPaymentReceiver as soon as a payment SMS is
+// detected — no delay, so the location captured later when the user adds
+// the expense stays close to where the payment actually happened.
 object ExpenseNotifier {
   fun show(context: Context, expense: ParsedExpense) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

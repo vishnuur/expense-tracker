@@ -37,6 +37,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import uuid from "react-native-uuid";
 import { categories as DEFAULT_CATEGORIES } from "../../../constants/categories";
 import { auth, db } from "../../../firebaseConfig";
+import { getBestEffortExpenseLocation } from "../../../utils/expenseLocation";
 import { addCategoryKeyword } from "../../../utils/groupCategories";
 import { confirmGroupDeletionForMe, undoGroupDeletion } from "../../../utils/groupDeletion";
 import { guessCategoryFromTitle } from "../../../utils/guessCategory";
@@ -97,6 +98,13 @@ export default function GroupHistory() {
   const hasPrefilledFromNotification = useRef(false);
   const hasOpenedAddMemberFromParam = useRef(false);
   const hasOpenedSettleFromParam = useRef(false);
+
+  // When arriving here from a notification tap, this group was never
+  // actually chosen by the user (the Add Transaction modal's own Group
+  // picker is how they pick it) — so we hide this screen's own content
+  // behind the modal and, once the modal is dismissed, send them to Home
+  // instead of stranding them on this group's page.
+  const notificationFlowActive = params.openAddExpense === "1";
 
   // Add member modal state
   const [addMemberModalVisible, setAddMemberModalVisible] = useState(false);
@@ -371,6 +379,17 @@ export default function GroupHistory() {
     setRememberTitle(false);
   };
 
+  // Closes the Add Transaction modal. If it was opened from a notification
+  // tap, this screen was only ever a vehicle for the modal, so navigate to
+  // Home instead of leaving the user sitting on this group's page.
+  const finishTransactionModal = () => {
+    if (notificationFlowActive) {
+      router.replace("/");
+      return;
+    }
+    setModalVisible(false);
+  };
+
   const addExpense = async () => {
     if (!expenseName.trim() || !expenseAmount || isNaN(expenseAmount)) {
       Alert.alert("Invalid input", "Please enter a valid name and amount.");
@@ -395,6 +414,15 @@ export default function GroupHistory() {
       : selectedExpenseGroupId || group.id;
     const isCurrentGroup = targetGroupId === group.id;
 
+    // Edits keep whatever location the expense already had (re-fetching
+    // makes no sense — the edit isn't happening where the expense was
+    // originally made). New expenses get a best-effort location, which is
+    // silently skipped if permission isn't granted or no fix arrives in
+    // time — see utils/expenseLocation.js.
+    const location = editingExpenseId
+      ? group.expenses?.find((e) => e.id === editingExpenseId)?.location
+      : await getBestEffortExpenseLocation();
+
     const newExpense = {
       id: editingExpenseId ? editingExpenseId : uuid.v4(),
       name: expenseName,
@@ -403,6 +431,7 @@ export default function GroupHistory() {
       paidBy,
       split: { ...splitPercentages },
       date: new Date().toISOString(),
+      ...(location ? { location } : {}),
     };
 
     try {
@@ -467,7 +496,7 @@ export default function GroupHistory() {
     }
 
     resetExpenseModal();
-    setModalVisible(false);
+    finishTransactionModal();
   };
 
   const addSettlement = async () => {
@@ -521,7 +550,7 @@ export default function GroupHistory() {
     setToMember("");
     setSettleAmount("");
     setSettleModalVisible(false);
-    setModalVisible(false);
+    finishTransactionModal();
     setTransactionTab("expense");
     setShowConfetti(true);
   };
@@ -666,8 +695,10 @@ export default function GroupHistory() {
         edges={["top"]}
       >
         {/* Custom header — replaces the native stack header (see
-            headerShown: false above) */}
-        <View
+            headerShown: false above). Hidden while the Add Transaction
+            modal is showing for a notification tap — see
+            notificationFlowActive above. */}
+        {!notificationFlowActive && <View
           style={{
             flexDirection: "row",
             alignItems: "center",
@@ -712,9 +743,14 @@ export default function GroupHistory() {
           >
             <Ionicons name="settings-outline" size={22} color={colors.text} />
           </TouchableOpacity>
-        </View>
+        </View>}
 
       <View style={{ flex: 1, padding: 16 }}>
+        {/* This group's own content (balances, expense list, FAB) is
+            hidden while the Add Transaction modal is showing for a
+            notification tap — the user never chose to open this group,
+            the modal's own Group picker handles that. */}
+        {!notificationFlowActive && <>
         {/* Pending deletion banner — shown to every member except the one
             who deleted it (they're auto-confirmed, see utils/groupDeletion.ts) */}
         {group.pendingDeletion &&
@@ -1217,6 +1253,7 @@ export default function GroupHistory() {
           fabStyle={{ backgroundColor: colors.primary }}
           visible
         />
+        </>}
 
         {/* Add Transaction Modal — unifies the old Add Expense modal with a
             Settlement tab, replacing the FAB's separate "Settle Up" action.
@@ -1449,7 +1486,7 @@ export default function GroupHistory() {
                         setFromMember("");
                         setToMember("");
                         setSettleAmount("");
-                        setModalVisible(false);
+                        finishTransactionModal();
                         setTransactionTab("expense");
                       }}
                     >
@@ -1775,7 +1812,7 @@ export default function GroupHistory() {
                   }}
                   onPress={() => {
                     resetExpenseModal();
-                    setModalVisible(false);
+                    finishTransactionModal();
                   }}
                 >
                   <Text style={{ fontWeight: "600", color: colors.text }}>

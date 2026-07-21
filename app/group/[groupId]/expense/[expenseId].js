@@ -1,8 +1,10 @@
 import CoinDropLoader from "@/components/CoinDropLoader";
+import ExpenseLocationMap from "@/components/ExpenseLocationMap";
 import { useAppTheme } from "@/contexts/AppThemeContext";
 import { loadGroups } from "@/hooks/storage/groupStorage";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Location from "expo-location";
 import { doc, getDoc, runTransaction } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
@@ -32,6 +34,17 @@ export default function ExpenseDetails() {
   const { colors } = useAppTheme();
   const [group, setGroup] = useState(null);
   const [expense, setExpense] = useState(null);
+  // Re-checked here (rather than trusting the one-time app-start prompt in
+  // hooks/useLocationPermission.ts) because the user may have revoked
+  // location access since this expense was saved — in which case we
+  // shouldn't show a map even though expense.location still exists.
+  const [locationPermissionGranted, setLocationPermissionGranted] = useState(false);
+
+  useEffect(() => {
+    Location.getForegroundPermissionsAsync()
+      .then(({ status }) => setLocationPermissionGranted(status === "granted"))
+      .catch(() => setLocationPermissionGranted(false));
+  }, []);
 
   useEffect(() => {
     const loadExpense = async () => {
@@ -355,6 +368,16 @@ export default function ExpenseDetails() {
               </Text>
             </View>
           </View>
+
+          {/* Location — only if this expense actually has one and location
+              access is still granted (see the effect above); no placeholder
+              or empty state otherwise, this is purely optional. */}
+          {expense.location && locationPermissionGranted && (
+            <ExpenseLocationMap
+              latitude={expense.location.latitude}
+              longitude={expense.location.longitude}
+            />
+          )}
 
           {/* Status banner */}
           <View

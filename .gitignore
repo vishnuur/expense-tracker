@@ -46,4 +46,7 @@ app-example
 
 # local Expo module build output (not the module source itself)
 modules/*/android/build/
+
+# Claude Code local settings
+.claude/settings.json
 modules/*/ios/build/

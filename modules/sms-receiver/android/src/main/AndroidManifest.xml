@@ -17,16 +17,5 @@
         <action android:name="android.provider.Telephony.SMS_RECEIVED" />
       </intent-filter>
     </receiver>
-
-    <!--
-      Not exported: only ever triggered by our own AlarmManager PendingIntent
-      (see SmsPaymentReceiver.scheduleNotification), never by other apps.
-      Kept separate from SmsPaymentReceiver above because that receiver
-      requires the sender to hold android.permission.BROADCAST_SMS, which
-      our own app doesn't have.
-    -->
-    <receiver
-      android:name="expo.modules.smsreceiver.SmsNotificationAlarmReceiver"
-      android:exported="false" />
   </application>
 </manifest>

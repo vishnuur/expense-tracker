@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Platform } from "react-native";
 import { ensureExpenseDetectionChannel } from "../sms/NotificationService";
 import { requestSmsPermissions } from "../sms/SmsReceiver";
@@ -19,12 +19,27 @@ import { requestSmsPermissions } from "../sms/SmsReceiver";
 // flight per Activity, so firing the SMS permission request at the same
 // time as the notification permission request causes one of them to be
 // silently dropped/denied with no dialog ever shown.
+//
+// Returns `smsPermissionSettled`, set once this hook's own request has
+// resolved (or immediately on non-Android, where it never fires one) — the
+// next permission request in the chain (location, see
+// hooks/useLocationPermission.ts) gates on this for the same reason.
 export function useSmsExpenseDetector(enabled: boolean) {
+  const [smsPermissionSettled, setSmsPermissionSettled] = useState(false);
+
   useEffect(() => {
-    if (!enabled || Platform.OS !== "android") return;
+    if (!enabled) return;
+
+    if (Platform.OS !== "android") {
+      setSmsPermissionSettled(true);
+      return;
+    }
 
     ensureExpenseDetectionChannel()
       .then(() => requestSmsPermissions())
-      .catch((err) => console.log("[sms] setup failed:", err));
+      .catch((err) => console.log("[sms] setup failed:", err))
+      .finally(() => setSmsPermissionSettled(true));
   }, [enabled]);
+
+  return smsPermissionSettled;
 }

@@ -57,7 +57,13 @@
           ]
         }
       ],
-      "@react-native-google-signin/google-signin"
+      "@react-native-google-signin/google-signin",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Used to tag where an expense was added so you can see it on a map later. Location is optional and never required to add an expense."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

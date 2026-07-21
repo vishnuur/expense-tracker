@@ -1,6 +1,7 @@
 import CoinDropLoader from "@/components/CoinDropLoader";
 import { AppThemeProvider, useAppTheme } from "@/contexts/AppThemeContext";
 import { useAuth } from "@/hooks/useAuth";
+import { useLocationPermission } from "@/hooks/useLocationPermission";
 import { useSmsExpenseDetector } from "@/hooks/useSmsExpenseDetector";
 import {
   DarkTheme,
@@ -27,7 +28,13 @@ function RootLayoutInner() {
   const router = useRouter();
   const segments = useSegments();
 
-  useSmsExpenseDetector(!!user && pushPermissionSettled);
+  const smsPermissionSettled = useSmsExpenseDetector(
+    !!user && pushPermissionSettled
+  );
+  // Last in the chain — see hooks/useLocationPermission.ts and the
+  // android-permission-race memory for why each of these three requests
+  // (push, SMS, location) has to wait for the previous one to settle.
+  useLocationPermission(!!user && smsPermissionSettled);
 
   // Handles taps on the "Remind" push notification (see
   // utils/pushNotifications.ts) — the SMS-detected-expense notification is

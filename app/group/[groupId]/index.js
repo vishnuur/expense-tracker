@@ -1,3 +1,4 @@
+import AmountRangeSlider from "@/components/AmountRangeSlider";
 import CoinDropLoader from "@/components/CoinDropLoader";
 import SelectedUserChips from "@/components/groups/SelectedUserChips";
 import UserSearchSelect from "@/components/groups/UserSearchSelect";
@@ -19,6 +20,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActionSheetIOS,
   Alert,
+  Animated,
   FlatList,
   Modal,
   Platform,
@@ -46,6 +48,10 @@ import { markNotificationExpenseAdded } from "../../../sms/NotificationStore";
 // Defaults the Add Expense modal's "Paid By" to whichever member is the
 // logged-in user, falling back to the first member if they're not found
 // (e.g. a stale/shared group document).
+// Upper bound of the "Amount Range" filter slider — a range with max at this
+// value is treated as "no upper bound" (matches ₹5000+ shown in the UI).
+const AMOUNT_FILTER_MAX = 5000;
+
 const defaultPayerName = (members) =>
   members.find((m) => m.uid === auth.currentUser?.uid)?.name ??
   members[0]?.name ??
@@ -85,6 +91,32 @@ export default function GroupHistory() {
   const [splitShares, setSplitShares] = useState({}); // { memberName: shares }
   const [editingExpenseId, setEditingExpenseId] = useState(null);
   const [selectedMonth, setSelectedMonth] = useState("all"); // "all" or "2025-10"
+
+  // All Expenses search + filter (search box, filter bottom sheet)
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterModalVisible, setFilterModalVisible] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [amountRange, setAmountRange] = useState({ min: 0, max: AMOUNT_FILTER_MAX });
+  // Drives the search box's expand/collapse animation — kept mounted at all
+  // times (rather than conditionally rendered) so it can animate open/closed
+  // instead of just popping in.
+  const searchAnim = useRef(new Animated.Value(0)).current;
+  const searchInputRef = useRef(null);
+
+  useEffect(() => {
+    Animated.timing(searchAnim, {
+      toValue: searchExpanded ? 1 : 0,
+      duration: 220,
+      useNativeDriver: false, // animating height/margin, not opacity/transform
+    }).start();
+
+    if (searchExpanded) {
+      const t = setTimeout(() => searchInputRef.current?.focus(), 120);
+      return () => clearTimeout(t);
+    }
+  }, [searchExpanded, searchAnim]);
+
   const [settleModalVisible, setSettleModalVisible] = useState(false);
   const [fromMember, setFromMember] = useState("");
   const [toMember, setToMember] = useState("");
@@ -348,20 +380,68 @@ export default function GroupHistory() {
     setAddMemberModalVisible(false);
   };
 
+  const isAmountRangeFiltered =
+    amountRange.min > 0 || amountRange.max < AMOUNT_FILTER_MAX;
+  const activeFilterCount = [
+    selectedMonth !== "all",
+    categoryFilter !== "all",
+    isAmountRangeFiltered,
+  ].filter(Boolean).length;
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+  const hasActiveFilters = activeFilterCount > 0 || trimmedSearch.length > 0;
+
+  const inAmountRange = (amount) =>
+    amount >= amountRange.min &&
+    (amountRange.max >= AMOUNT_FILTER_MAX || amount <= amountRange.max);
+
   const filteredExpenses = (group?.expenses || [])
-    .filter(
-      (e) => selectedMonth === "all" || e.date.slice(0, 7) === selectedMonth
-    )
+    .filter((e) => selectedMonth === "all" || e.date.slice(0, 7) === selectedMonth)
+    .filter((e) => categoryFilter === "all" || e.category === categoryFilter)
+    .filter((e) => inAmountRange(e.amount))
+    .filter((e) => {
+      if (!trimmedSearch) return true;
+      const categoryName = (
+        categories.find((c) => c.id === e.category)?.name || ""
+      ).toLowerCase();
+      return (
+        e.name.toLowerCase().includes(trimmedSearch) ||
+        categoryName.includes(trimmedSearch) ||
+        String(e.amount).includes(trimmedSearch)
+      );
+    })
     .sort((a, b) => new Date(b.date) - new Date(a.date)); // latest first
 
-  const filteredSettlements = (group?.settlements || []).filter(
-    (s) => selectedMonth === "all" || s.date.slice(0, 7) === selectedMonth
+  const filteredExpensesTotal = filteredExpenses.reduce(
+    (sum, e) => sum + e.amount,
+    0
   );
+
+  const filteredSettlements = (group?.settlements || [])
+    .filter((s) => selectedMonth === "all" || s.date.slice(0, 7) === selectedMonth)
+    // Settlements aren't categorized, so a category filter hides them —
+    // otherwise "Category: Grocery" would still show unrelated settle-ups.
+    .filter(() => categoryFilter === "all")
+    .filter((s) => inAmountRange(s.amount))
+    .filter((s) => {
+      if (!trimmedSearch) return true;
+      return (
+        s.from.toLowerCase().includes(trimmedSearch) ||
+        s.to.toLowerCase().includes(trimmedSearch) ||
+        String(s.amount).includes(trimmedSearch)
+      );
+    });
 
   const activityFeed = [
     ...filteredExpenses.map((e) => ({ ...e, activityType: "expense" })),
     ...filteredSettlements.map((s) => ({ ...s, activityType: "settlement" })),
   ].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  const clearAllFilters = () => {
+    setSelectedMonth("all");
+    setCategoryFilter("all");
+    setAmountRange({ min: 0, max: AMOUNT_FILTER_MAX });
+    setSearchQuery("");
+  };
 
   useEffect(() => {
     if (!groupId) return;
@@ -1142,7 +1222,7 @@ export default function GroupHistory() {
           </Text>
         </TouchableOpacity>
 
-        {/* Month Selector */}
+        {/* All Expenses header: search + filter */}
         <View
           style={{
             flexDirection: "row",
@@ -1154,54 +1234,139 @@ export default function GroupHistory() {
         >
           <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text }}>All Expenses</Text>
 
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            <TouchableOpacity
+              onPress={() => {
+                setSearchExpanded((v) => {
+                  if (v) setSearchQuery("");
+                  return !v;
+                });
+              }}
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.border,
+                justifyContent: "center",
+                alignItems: "center",
+                marginRight: 10,
+              }}
+            >
+              <Ionicons
+                name={searchExpanded ? "search" : "search-outline"}
+                size={18}
+                color={searchExpanded ? colors.primary : colors.text}
+              />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setFilterModalVisible(true)}
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.border,
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <Ionicons name="filter" size={18} color={colors.primary} />
+              {activeFilterCount > 0 && (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -4,
+                    right: -4,
+                    minWidth: 18,
+                    height: 18,
+                    borderRadius: 9,
+                    backgroundColor: colors.success,
+                    justifyContent: "center",
+                    alignItems: "center",
+                    paddingHorizontal: 3,
+                  }}
+                >
+                  <Text style={{ color: "#fff", fontSize: 11, fontWeight: "700" }}>
+                    {activeFilterCount}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <Animated.View
+          style={{
+            height: searchAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 52] }),
+            marginBottom: searchAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 16] }),
+            opacity: searchAnim,
+            overflow: "hidden",
+          }}
+        >
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
-              backgroundColor: colors.card,
-              borderRadius: 999,
-              paddingLeft: 14,
+              backgroundColor: colors.inputBackground,
+              borderRadius: 12,
               borderWidth: 1,
-              borderColor: colors.border,
-              overflow: "hidden",
+              borderColor: colors.inputBorder,
+              paddingHorizontal: 12,
             }}
           >
-            <Ionicons name="filter" size={16} color={colors.primary} />
-            <Picker
-              selectedValue={selectedMonth}
-              onValueChange={(val) => setSelectedMonth(val)}
-              dropdownIconColor={colors.text}
-              style={{
-                width: 140,
-                height: 50,
-                color: colors.text,
-              }}
-            >
-              <Picker.Item label="All" value="all" />
-              {[
-                ...new Set(
-                  [...group.expenses, ...(group.settlements || [])].map((e) =>
-                    e.date.slice(0, 7)
-                  )
-                ),
-              ].map((month) => (
-                <Picker.Item
-                  key={month}
-                  label={new Date(month + "-01").toLocaleString(undefined, {
-                    month: "long",
-                    year: "numeric",
-                  })}
-                  value={month}
-                />
-              ))}
-            </Picker>
+            <Ionicons name="search" size={16} color={colors.placeholder} style={{ marginRight: 8 }} />
+            <TextInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search expenses..."
+              placeholderTextColor={colors.placeholder}
+              style={{ flex: 1, paddingVertical: 12, color: colors.text }}
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery("")}>
+                <Ionicons name="close-circle" size={18} color={colors.placeholder} />
+              </TouchableOpacity>
+            )}
           </View>
-        </View>
+        </Animated.View>
+
+        {hasActiveFilters && (
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              backgroundColor: colors.card,
+              borderRadius: 12,
+              padding: 14,
+              marginBottom: 16,
+            }}
+          >
+            <View>
+              <Text style={{ color: colors.subtext, fontSize: 12 }}>Total (Filtered)</Text>
+              <Text style={{ color: colors.success, fontSize: 18, fontWeight: "700" }}>
+                ₹{filteredExpensesTotal.toFixed(2)}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={clearAllFilters}>
+              <Text style={{ color: colors.primary, fontWeight: "600" }}>Clear filters</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Activity List */}
         {group.expenses.length === 0 && (group.settlements || []).length === 0 ? (
           <Text style={{ marginTop: 20, textAlign: "center", color: colors.subtext }}>
             No expenses yet.
+          </Text>
+        ) : activityFeed.length === 0 ? (
+          <Text style={{ marginTop: 20, textAlign: "center", color: colors.subtext }}>
+            No expenses match your search or filters.
           </Text>
         ) : (
           <FlatList
@@ -1443,6 +1608,158 @@ export default function GroupHistory() {
           }}
         />
         </>}
+
+        {/* Filter Expenses bottom sheet — Month / Category / Amount Range.
+            Each control applies live; "Apply Filters" just closes the sheet. */}
+        <Modal
+          visible={filterModalVisible}
+          animationType="slide"
+          transparent
+          onRequestClose={() => setFilterModalVisible(false)}
+        >
+          <View style={{ flex: 1, backgroundColor: colors.overlay, justifyContent: "flex-end" }}>
+            <TouchableOpacity
+              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+              activeOpacity={1}
+              onPress={() => setFilterModalVisible(false)}
+            />
+            <View
+              style={{
+                backgroundColor: colors.card,
+                borderTopLeftRadius: 24,
+                borderTopRightRadius: 24,
+                padding: 20,
+                paddingBottom: 32,
+              }}
+            >
+              <View
+                style={{
+                  alignSelf: "center",
+                  width: 40,
+                  height: 4,
+                  borderRadius: 2,
+                  backgroundColor: colors.border,
+                  marginBottom: 16,
+                }}
+              />
+
+              <View
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 20,
+                }}
+              >
+                <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text }}>
+                  Filter Expenses
+                </Text>
+                <TouchableOpacity onPress={() => setFilterModalVisible(false)}>
+                  <Ionicons name="close" size={22} color={colors.subtext} />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={{ fontSize: 14, fontWeight: "600", color: colors.text, marginBottom: 8 }}>
+                Month
+              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: colors.inputBackground,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: colors.inputBorder,
+                  paddingLeft: 12,
+                  marginBottom: 18,
+                  overflow: "hidden",
+                }}
+              >
+                <Ionicons name="calendar-outline" size={16} color={colors.subtext} />
+                <Picker
+                  selectedValue={selectedMonth}
+                  onValueChange={(val) => setSelectedMonth(val)}
+                  dropdownIconColor={colors.text}
+                  style={{ flex: 1, color: colors.text }}
+                >
+                  <Picker.Item label="All Months" value="all" />
+                  {[
+                    ...new Set(
+                      [...group.expenses, ...(group.settlements || [])].map((e) =>
+                        e.date.slice(0, 7)
+                      )
+                    ),
+                  ].map((month) => (
+                    <Picker.Item
+                      key={month}
+                      label={new Date(month + "-01").toLocaleString(undefined, {
+                        month: "long",
+                        year: "numeric",
+                      })}
+                      value={month}
+                    />
+                  ))}
+                </Picker>
+              </View>
+
+              <Text style={{ fontSize: 14, fontWeight: "600", color: colors.text, marginBottom: 8 }}>
+                Category
+              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: colors.inputBackground,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: colors.inputBorder,
+                  paddingLeft: 12,
+                  marginBottom: 18,
+                  overflow: "hidden",
+                }}
+              >
+                <Ionicons name="grid-outline" size={16} color={colors.subtext} />
+                <Picker
+                  selectedValue={categoryFilter}
+                  onValueChange={(val) => setCategoryFilter(val)}
+                  dropdownIconColor={colors.text}
+                  style={{ flex: 1, color: colors.text }}
+                >
+                  <Picker.Item label="All Categories" value="all" />
+                  {categories.map((c) => (
+                    <Picker.Item key={c.id} label={c.name} value={c.id} />
+                  ))}
+                </Picker>
+              </View>
+
+              <Text style={{ fontSize: 14, fontWeight: "600", color: colors.text, marginBottom: 14 }}>
+                Amount Range
+              </Text>
+              <AmountRangeSlider
+                min={0}
+                max={AMOUNT_FILTER_MAX}
+                step={50}
+                value={amountRange}
+                onChange={setAmountRange}
+              />
+
+              <TouchableOpacity
+                onPress={() => setFilterModalVisible(false)}
+                style={{
+                  marginTop: 26,
+                  backgroundColor: colors.success,
+                  borderRadius: 14,
+                  padding: 16,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ color: "#fff", fontWeight: "700", fontSize: 16 }}>
+                  Apply Filters
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
 
         {/* Add Transaction Modal — unifies the old Add Expense modal with a
             Settlement tab, replacing the FAB's separate "Settle Up" action.
